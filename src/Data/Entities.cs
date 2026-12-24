@@ -47,6 +47,9 @@ public sealed class Job
     public string? ConfirmationId { get; set; }
     public string? TracePath { get; set; }
 
+    /// <summary>The OpenTelemetry trace of the last time a worker ran this job.</summary>
+    public string? TimelineId { get; set; }
+
     /// <summary>Set before the message is published, never after: a worker may own the row by then.</summary>
     public DateTimeOffset LastPublishedAt { get; set; }
 

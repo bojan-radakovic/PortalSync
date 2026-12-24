@@ -21,6 +21,7 @@ public sealed class PortalSyncDbContext(DbContextOptions<PortalSyncDbContext> op
         model.Entity<Job>(job =>
         {
             job.Property(j => j.OrderNumber).HasMaxLength(50);
+            job.Property(j => j.TimelineId).HasMaxLength(32);
             job.Property(j => j.Version).IsRowVersion(); // maps to xmin
             job.HasIndex(j => new { j.RunId, j.OrderNumber }).IsUnique();
         });

@@ -27,6 +27,7 @@ public sealed class JobPublisher(IConnectionFactory factory) : IAsyncDisposable
 
     private async Task PublishAsync(Guid jobId, CancellationToken ct)
     {
+        using var activity = Telemetry.StartJob(jobId);
         await _lock.WaitAsync(ct);
         try
         {

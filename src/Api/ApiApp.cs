@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using Data;
 using Data.Messaging;
 using Microsoft.EntityFrameworkCore;
+using OpenTelemetry.Trace;
 using RabbitMQ.Client;
 
 namespace Api;
@@ -20,6 +21,9 @@ public static class ApiApp
         var postgres = Required(builder.Configuration, "Postgres");
         var rabbitMq = Required(builder.Configuration, "RabbitMq");
 
+        // Only what people start: the page asks for the state every second.
+        builder.AddTelemetry("api", tracing => tracing.AddAspNetCoreInstrumentation(
+            o => o.Filter = request => HttpMethods.IsPost(request.Request.Method)));
         builder.Services.AddDbContext<PortalSyncDbContext>(o => o.UseNpgsql(postgres));
         builder.Services.AddSingleton<IConnectionFactory>(new ConnectionFactory { Uri = new Uri(rabbitMq) });
         builder.Services.AddSingleton<JobPublisher>();

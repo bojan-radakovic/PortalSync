@@ -174,6 +174,8 @@ function drawDetails(job) {
 
   $("retry").hidden = job.status !== "Failed";
   $("trace").hidden = $("viewer").hidden = !job.hasTrace;
+  $("timeline").hidden = !job.timelineUrl;
+  if (job.timelineUrl) setAttribute($("timeline"), "href", job.timelineUrl);
   setAttribute($("trace"), "href", `jobs/${job.id}/trace`);
   $("screenshot").hidden = !job.hasScreenshot;
   const image = $("screenshot").querySelector("img");

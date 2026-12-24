@@ -66,6 +66,8 @@ services:
     environment:
       ConnectionStrings__Postgres: Host=postgres;Database=portalsync;Username=portalsync;Password=${POSTGRES_PASSWORD}
       ConnectionStrings__RabbitMq: amqp://portalsync:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://telemetry:18889
+      Telemetry__DashboardUrl: http://localhost:18888 # as the browser sees it
       Demo__PortalUrl: http://vendor-portal:8080 # the page can make the portal misbehave
     user: ${WORKER_USER:-1654} # the same as the worker: only that user can open the traces
     volumes:
@@ -105,6 +107,7 @@ services:
     environment:
       ConnectionStrings__Postgres: Host=postgres;Database=portalsync;Username=portalsync;Password=${POSTGRES_PASSWORD}
       ConnectionStrings__RabbitMq: amqp://portalsync:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://telemetry:18889
       Portal__BaseUrl: http://vendor-portal:8080
       Portal__Email: ${PORTAL_EMAIL}
       Portal__Password: ${PORTAL_PASSWORD}
@@ -117,6 +120,14 @@ services:
         condition: service_healthy
       traces-owner:
         condition: service_completed_successfully
+
+  # Shows every step of a job. It keeps its data in memory only, and nothing depends on it.
+  telemetry:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:13.6.5
+    environment:
+      ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true" # local use only, like everything here
+    ports:
+      - "127.0.0.1:18888:18888"
 
 volumes:
   postgres-data:

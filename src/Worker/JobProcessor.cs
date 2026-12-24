@@ -166,6 +166,11 @@ public sealed class JobProcessor(
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         timeout.CancelAfter(TimeSpan.FromSeconds(options.Value.JobTimeoutSeconds));
 
+        using var timeline = Telemetry.StartStep("update order");
+        timeline?.SetTag("job.id", job.Id).SetTag("run.id", job.RunId)
+            .SetTag("order.number", job.OrderNumber).SetTag("order.target", job.TargetStatus);
+        job.TimelineId = timeline?.TraceId.ToString();
+
         var databaseFailed = false;
         var tracePath = TraceFiles.Trace(options.Value.TracesPath, job.RunId, job.Id);
 
@@ -175,7 +180,8 @@ public sealed class JobProcessor(
             {
                 job.Attempts++;
                 AttemptTrace.Delete(tracePath, logger); // of an earlier attempt
-                return await updater.UpdateAsync(job.OrderNumber, job.TargetStatus, tracePath, MarkSaveAttempt, ct);
+                return await Telemetry.StepAsync($"attempt {job.Attempts}", () =>
+                    updater.UpdateAsync(job.OrderNumber, job.TargetStatus, tracePath, MarkSaveAttempt, ct));
             }, timeout.Token);
 
             AttemptTrace.Delete(tracePath, logger); // of the page that asked for a login
@@ -183,6 +189,7 @@ public sealed class JobProcessor(
             // Already at the target after a save of ours: that save worked, only its answer was lost.
             var succeeded = result.Changed || job.SaveAttemptedAt is not null;
             job.Status = succeeded ? JobStatus.Succeeded : JobStatus.Skipped;
+            timeline?.SetTag("job.status", job.Status);
             logger.LogInformation("Job {Status}, confirmation id {ConfirmationId}", job.Status, job.ConfirmationId ?? "none");
             return MessageOutcome.Ack;
         }
@@ -200,6 +207,8 @@ public sealed class JobProcessor(
             (job.ErrorType, job.LastError) = timeout.IsCancellationRequested && e is not PortalException
                 ? (ErrorType.Transient, "The job took too long.")
                 : (PortalErrors.Classify(e), e.Message);
+            timeline?.SetTag("job.status", job.Status).SetTag("job.error", job.ErrorType);
+            timeline.Fail(e);
             logger.LogError(e, "Job failed as {ErrorType}", job.ErrorType);
             return MessageOutcome.DeadLetter;
         }

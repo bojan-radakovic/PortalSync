@@ -42,7 +42,11 @@ public sealed class PortalSession(
                 return;
             }
 
-            await LogInAsync(ct);
+            await Telemetry.StepAsync("log in", async () =>
+            {
+                await LogInAsync(ct);
+                return true;
+            });
             Logins++;
             logger.LogInformation("Logged in to the portal");
         }

@@ -10,11 +10,12 @@ public sealed record JobSummary(
 
 public sealed record JobPage(IReadOnlyList<JobSummary> Items, int Total, int Page, int PageSize);
 
+/// <param name="TimelineUrl">Every step of the job in the telemetry dashboard, if there is one.</param>
 /// <param name="SaveAttemptedAt">When the worker last clicked Save, whether or not that worked.</param>
 public sealed record JobDetails(
     Guid Id, Guid RunId, string OrderNumber, OrderStatus TargetStatus, JobStatus Status, int Attempts,
     ErrorType? ErrorType, string? LastError, string? ConfirmationId, DateTimeOffset? SaveAttemptedAt,
-    DateTimeOffset UpdatedAt, string? TracePath, bool HasTrace, bool HasScreenshot);
+    DateTimeOffset UpdatedAt, string? TracePath, bool HasTrace, bool HasScreenshot, string? TimelineUrl);
 
 public static class JobEndpoints
 {
@@ -111,7 +112,10 @@ public static class JobEndpoints
         return Results.Ok(new JobDetails(
             job.Id, job.RunId, job.OrderNumber, job.TargetStatus, job.Status, job.Attempts, job.ErrorType, job.LastError,
             job.ConfirmationId, job.SaveAttemptedAt, job.UpdatedAt, job.TracePath,
-            HasTrace: File.Exists(trace), HasScreenshot: trace is not null && File.Exists(TraceFiles.Screenshot(trace))));
+            HasTrace: File.Exists(trace), HasScreenshot: trace is not null && File.Exists(TraceFiles.Screenshot(trace)),
+            TimelineUrl: job.TimelineId is { } timeline && settings["Telemetry:DashboardUrl"] is { Length: > 0 } dashboard
+                ? $"{dashboard.TrimEnd('/')}/traces/detail/{timeline}"
+                : null));
     }
 
     /// <summary>A trace can hold a session of the portal, so no cache may keep it.</summary>
