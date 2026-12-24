@@ -12,6 +12,7 @@ public sealed class SystemTests : IAsyncLifetime
 {
     private readonly HttpClient _api = new() { BaseAddress = new Uri(Setting("E2E_API")) };
     private readonly HttpClient _portal = new() { BaseAddress = new Uri(Setting("E2E_PORTAL")) };
+    private readonly HttpClient _telemetry = new() { BaseAddress = new Uri(Setting("E2E_TELEMETRY")) };
 
     public async Task InitializeAsync()
     {
@@ -23,6 +24,7 @@ public sealed class SystemTests : IAsyncLifetime
     {
         _api.Dispose();
         _portal.Dispose();
+        _telemetry.Dispose();
         return Task.CompletedTask;
     }
 
@@ -37,6 +39,15 @@ public sealed class SystemTests : IAsyncLifetime
         var saves = (await _portal.GetFromJsonAsync<JsonElement>("/chaos")).GetProperty("storedSaves").EnumerateObject().ToList();
         Assert.Equal(Count(run, "Succeeded"), saves.Count);
         Assert.All(saves, order => Assert.Equal(1, order.Value.GetInt32()));
+
+        // One trace follows a job through the Api, the queue and the worker.
+        var jobs = await _api.GetFromJsonAsync<JsonElement>($"/jobs?runId={runId}&status=Succeeded&pageSize=1");
+        var job = await _api.GetFromJsonAsync<JsonElement>($"/jobs/{jobs.GetProperty("items")[0].GetProperty("id").GetString()}");
+        var traceId = job.GetProperty("timelineUrl").GetString()!.Split('/')[^1];
+        List<string> steps = [];
+        await WaitAsync(async () => (steps = await GetStepsAsync(traceId)).Contains("worker: update order"), "the timeline");
+        Assert.Contains("api: queue job", steps);
+        Assert.Contains("worker: save", steps);
     }
 
     [Fact]
@@ -72,6 +83,20 @@ public sealed class SystemTests : IAsyncLifetime
         await PostAsync(_api, $"/jobs/{failed[0].GetProperty("id").GetString()}/retry");
         run = await WaitForRunAsync(runId, r => Status(r) != "Running");
         Assert.Equal(failed.Count - 1, Count(run, "Failed"));
+    }
+
+    /// <summary>The steps that the telemetry dashboard shows for one trace, as "service: step".</summary>
+    private async Task<List<string>> GetStepsAsync(string traceId)
+    {
+        var telemetry = await _telemetry.GetFromJsonAsync<JsonElement>("/api/telemetry/spans?limit=10000");
+        return [..
+            from resource in telemetry.GetProperty("data").GetProperty("resourceSpans").EnumerateArray()
+            let service = resource.GetProperty("resource").GetProperty("attributes").EnumerateArray()
+                .First(a => a.GetProperty("key").GetString() == "service.name").GetProperty("value").GetProperty("stringValue")
+            from scope in resource.GetProperty("scopeSpans").EnumerateArray()
+            from span in scope.GetProperty("spans").EnumerateArray()
+            where span.GetProperty("traceId").GetString() == traceId
+            select $"{service}: {span.GetProperty("name")}"];
     }
 
     private async Task<string> StartRunAsync(object request)

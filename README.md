@@ -1,5 +1,7 @@
 # PortalSync
 
+[![CI](https://github.com/bojan-radakovic/PortalSync/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bojan-radakovic/PortalSync/actions/workflows/ci.yml)
+
 Reliable browser automation in .NET. A worker takes "change the status of this order" jobs from a
 queue and does them in a web portal that has no API, using Playwright.
 
@@ -7,9 +9,9 @@ Clicking through a portal is the easy part. This project shows the hard parts: w
 portal is slow, returns errors, logs you out, loses an answer or changes its forms, and when your own
 worker crashes halfway. The portal is a fake one, included here, that can misbehave on request.
 
-![A changed form pauses the portal, the trace shows why, and the run is finished later](docs/recovery.gif)
+![A changed form pauses the portal, a failed job shows why, the run is finished later, and a timeline shows every step](docs/recovery.gif)
 
-*A real run and its real trace. The commands and answers are shortened; the full ones are below.*
+*A real run on the page, and the timeline of one of its jobs. Only the captions are added, and waits are shortened.*
 
 ## What it shows
 
@@ -21,6 +23,7 @@ worker crashes halfway. The portal is a fake one, included here, that can misbeh
 | The portal changes its form | Stops after 3 such failures and pauses, instead of failing the whole run |
 | The worker, its browser or the database goes down | The jobs are picked up again, by the same worker or another one |
 | A job fails for good | Keeps a screenshot and a full Playwright trace of the last attempt |
+| Nobody knows where the time went | Shows every step of a job on one timeline, from the Api to the save |
 
 ## How it works
 
@@ -34,6 +37,7 @@ flowchart LR
     worker -->|log in, search, save| portal[Vendor portal]
     worker -->|traces of failed jobs| traces[/traces/]
     queue -->|failed jobs| dlq[[Dead-letter queue]]
+    api & worker -.->|OpenTelemetry| telemetry[Aspire dashboard]
 ```
 
 1. The Api stores a run with its jobs and publishes one message per job.
@@ -60,10 +64,13 @@ The first start downloads and builds the images, which takes a few minutes. Afte
 | PortalSync: runs, jobs, search, traces | http://localhost:5081 |
 | The Api behind it | http://localhost:5081/swagger |
 | Vendor portal | http://localhost:5080, log in with `PORTAL_EMAIL` and `PORTAL_PASSWORD` |
+| Timelines and logs | http://localhost:18888 |
 | RabbitMQ | http://localhost:15672, user `portalsync`, password `RABBITMQ_PASSWORD` |
 
 On the page you can start a run, watch it, search all jobs, open a failed one with its screenshot and
-trace, and make the portal misbehave. Everything below works there too. With commands, start a run of
+trace, and make the portal misbehave. "Show timeline" in a job opens every step of it: the wait in the
+queue, each attempt and each page in the portal. Timelines are kept in memory only, so the link of an
+older job is empty after the dashboard restarts. Everything below works there too. With commands, start a run of
 50 random changes like this:
 
 ```bash
@@ -173,9 +180,28 @@ docker compose kill worker
 docker compose up --detach worker
 ```
 
-The run goes on. The jobs that were interrupted wait about 4 minutes: until the claim of the dead
+The run goes on. The jobs that were interrupted wait up to 4 minutes: until the claim of the dead
 worker ends, because nobody can tell a dead worker from a slow one, and the next check finds them.
 No order is saved twice.
+
+### One of two workers crashes
+
+Start a second worker and slow the portal down:
+
+```bash
+docker compose up --detach --wait --scale worker=2
+curl -X POST localhost:5080/chaos -H 'Content-Type: application/json' -d '{"delayMs": 500}'
+```
+
+Start a run, and kill one worker about 10 seconds later:
+
+```bash
+docker kill portalsync-worker-1
+```
+
+The other worker goes on with the waiting jobs at once. Up to three jobs of the dead one stay
+`InProgress` for up to 4 minutes, as above, and then the other worker finishes them too. No order is
+saved twice. `docker compose up --detach --wait` returns to one worker.
 
 ### Stop everything
 
@@ -222,7 +248,7 @@ browser and stop workers in the middle of a job.
 | --- | --- | --- |
 | RabbitMQ | Service Bus | Dead-letter queues are built in. Duplicate detection drops messages with a known id, so a retry of a job would need a new id. The claim stays necessary |
 | `.env` | Key Vault with a managed identity | No passwords in files or in settings |
-| Console logs | Azure Monitor through OpenTelemetry | Alerts for a paused portal and for dead letters |
+| Aspire dashboard | Azure Monitor, with the same OpenTelemetry data | Alerts for a paused portal and for dead letters |
 | Compose | Container Apps | Workers scale with the length of the queue, up to what the portal allows |
 | `traces/` | Blob Storage with an expiry rule | Traces contain sessions, so few people may read them and they are deleted |
 | Session in a local file | One per worker | Check first whether the portal allows several sessions of one user |

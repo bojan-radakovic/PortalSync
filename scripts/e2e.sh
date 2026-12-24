@@ -27,7 +27,7 @@ docker compose up --detach --wait --quiet-pull
 docker run --rm --init --network "${COMPOSE_PROJECT_NAME}_default" \
   -v "$PWD:/repo:ro" -v "$E2E_TRACES:/system/traces:ro" -v portalsync-dev-nuget:/root/.nuget \
   -e DOTNET_NOLOGO=1 -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \
-  -e E2E_API=http://api:8080 -e E2E_PORTAL=http://vendor-portal:8080 -e E2E_ROOT=/system \
+  -e E2E_API=http://api:8080 -e E2E_PORTAL=http://vendor-portal:8080 -e E2E_TELEMETRY=http://telemetry:18888 -e E2E_ROOT=/system \
   mcr.microsoft.com/dotnet/sdk:10.0 bash -c '
     set -eo pipefail
     mkdir /work && cd /repo
@@ -50,7 +50,11 @@ traces=$(find "$E2E_TRACES" -name '*.zip')
 [ -n "$traces" ] || { echo "No traces in $E2E_TRACES." >&2; exit 1; }
 while read -r trace; do cat "$trace" > /dev/null; done <<< "$traces"
 docker compose logs --no-color api worker > "$output/api-and-worker.log"
-if grep -q "$PORTAL_PASSWORD" "$output/api-and-worker.log"; then
-  echo "The portal password is in the logs." >&2
+for kind in spans logs; do
+  docker compose exec -T api curl -fsS "http://telemetry:18888/api/telemetry/$kind?limit=10000" > "$output/telemetry-$kind.json"
+  grep -q '"service.name"' "$output/telemetry-$kind.json" || { echo "No $kind in the telemetry." >&2; exit 1; }
+done
+if grep -qF "$PORTAL_PASSWORD" "$output/api-and-worker.log" "$output"/telemetry-*.json; then
+  echo "The portal password is in the logs or the telemetry." >&2
   exit 1
 fi

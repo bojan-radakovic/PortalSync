@@ -42,8 +42,9 @@ public sealed class RecoveryTests(Infrastructure infrastructure)
 
         await system.StartWorkerAsync("--Worker:SweepSeconds=1"); // three jobs at a time, as many as are claimed
         await system.WaitForHandledAsync(13);
-        var run = await system.GetRunAsync(runId);
-        Assert.Equal((3, 10), (run.Counts[JobStatus.InProgress], run.Counts.Values.Sum() - run.Counts[JobStatus.InProgress]));
+        var counts = (await system.GetRunAsync(runId)).Counts;
+        Assert.Equal((3, 10), (counts[JobStatus.InProgress],
+            counts.GetValueOrDefault(JobStatus.Succeeded) + counts.GetValueOrDefault(JobStatus.Skipped)));
 
         // The claims run out. The jobs come back although they were published only seconds ago.
         await system.QueryAsync(db => db.Jobs.Where(j => crashed.Contains(j.Id)).ExecuteUpdateAsync(set => set
