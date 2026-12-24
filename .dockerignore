@@ -2,5 +2,8 @@
 **/obj/
 .git/
 .env
-traces/
+# Secrets of a worker or an Api started without Docker: .NET would publish them into the image.
+**/storage-state*
+**/appsettings.*.local.json
+**/traces/
 test-output/
