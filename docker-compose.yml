@@ -1,0 +1,63 @@
+name: portalsync
+
+# Ports are published on 127.0.0.1 only: these services are for local use.
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: portalsync
+      POSTGRES_DB: portalsync
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "portalsync"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  rabbitmq:
+    image: rabbitmq:4.3-management
+    hostname: rabbitmq # the data directory is named after the host
+    environment:
+      RABBITMQ_DEFAULT_USER: portalsync
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?copy .env.example to .env}
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  vendor-portal:
+    build:
+      context: .
+      dockerfile: src/VendorPortal/Dockerfile
+    init: true # without it, a failed .NET start hangs at 100% CPU instead of exiting
+    environment:
+      Portal__Email: ${PORTAL_EMAIL:?copy .env.example to .env}
+      Portal__Password: ${PORTAL_PASSWORD:?copy .env.example to .env}
+      Portal__SessionMinutes: ${Portal__SessionMinutes:-2}
+      Chaos__FailFirstSaves: ${Chaos__FailFirstSaves:-0}
+      Chaos__FailureRate: ${Chaos__FailureRate:-0}
+      Chaos__FailureMode: ${Chaos__FailureMode:-BeforeSave}
+      Chaos__DelayMs: ${Chaos__DelayMs:-0}
+      Chaos__LayoutVersion: ${Chaos__LayoutVersion:-1}
+    ports:
+      - "127.0.0.1:5080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  postgres-data:
+  rabbitmq-data:

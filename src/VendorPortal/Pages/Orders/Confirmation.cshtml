@@ -1,0 +1,10 @@
+@page "/orders/{number}/confirmation/{id}"
+@model ConfirmationModel
+@{
+    ViewData["Title"] = "Order updated";
+}
+<section data-testid="page-confirmation">
+    <h1>Order @Model.Number updated</h1>
+    <p>Confirmation id: <strong data-testid="confirmation-id">@Model.Id</strong></p>
+    <a href="/orders">Back to orders</a>
+</section>
