@@ -8,9 +8,11 @@ public static class StuckJobs
     public static IQueryable<Job> Stuck(this IQueryable<Job> jobs, DateTimeOffset publishedBefore)
     {
         var now = DateTimeOffset.UtcNow;
-        return jobs.Where(j => j.LastPublishedAt < publishedBefore
-            && (j.Status == JobStatus.Pending
-                || (j.Status == JobStatus.InProgress && j.ClaimedUntil < now)));
+        return jobs.Where(j =>
+            (j.Status == JobStatus.Pending && j.LastPublishedAt < publishedBefore)
+            // Its message is gone: whoever got it saw the claim and let it go. So do not wait any longer.
+            || (j.Status == JobStatus.InProgress && j.ClaimedUntil < now
+                && (j.LastPublishedAt < j.ClaimedUntil || j.LastPublishedAt < publishedBefore)));
     }
 
     /// <summary>Of several workers that sweep at the same time, exactly one gets true for a job.</summary>

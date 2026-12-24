@@ -145,10 +145,10 @@ A deliberately simple portal that behaves like a real third-party system.
 1. If the portal is paused, return the message as described above and stop.
 2. Claim the job with one atomic update: set `InProgress` and `ClaimedUntil` where the job
    is `Pending`, or is `InProgress` with an expired `ClaimedUntil`. If no row changes, the
-   message is a duplicate or the job is already finished: ack and stop. The exception is an
-   unfinished job whose message was redelivered or failed here before, for example during a
-   database outage: its owner may be gone, so keep the message and try again until the job is
-   finished or its claim runs out.
+   message is a duplicate or the job is already finished: ack and stop. A job that
+   another worker owns is let go too, even when its message was redelivered: keeping it would take
+   the place of other jobs, and if the owner is gone, the sweeper brings the job back. Only a
+   redelivered message of a job that was released in the same moment is kept and tried again.
 3. Create a context from the saved storage state if it exists.
 4. Open the order. The session can expire at any point, so after every navigation, including
    the one after Save, look for the `page-login` marker first. If it is there, refresh the
@@ -212,11 +212,12 @@ claim. A job that hits the limit fails as `Transient`.
 #### Recovery
 
 A background sweeper in the worker republishes jobs that would otherwise be stuck. It runs
-only while the portal is not paused and picks jobs whose `LastPublishedAt` is older than
-5 minutes (`Worker:StuckAfterSeconds`) and that are either:
+only while the portal is not paused and picks jobs that are either:
 
-- `Pending` (the Api stopped between the database write and the publish), or
-- `InProgress` with an expired `ClaimedUntil` (a worker crashed).
+- `Pending`, with a `LastPublishedAt` older than 5 minutes (`Worker:StuckAfterSeconds`): the Api
+  stopped between the database write and the publish, or
+- `InProgress` with an expired `ClaimedUntil` (a worker crashed), unless a message was published
+  after the claim ran out and less than 5 minutes ago.
 
 It looks every `Worker:SweepSeconds` (default 60) and at up to 100 jobs at a time.
 

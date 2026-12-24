@@ -15,7 +15,7 @@ public enum MessageOutcome
     /// <summary>The portal is paused: put the message back and stop taking new ones.</summary>
     Paused,
 
-    /// <summary>Keep the message and try again: the job is unfinished, but its claim has not run out.</summary>
+    /// <summary>Keep the message and try again soon, for example when the database does not answer.</summary>
     Wait
 }
 
@@ -28,7 +28,7 @@ public sealed class JobProcessor(
     private static readonly TimeSpan ReleaseDelay = TimeSpan.FromSeconds(2);
 
     /// <param name="retried">
-    /// The message was handled before without an answer, so the owner of the claim may be gone.
+    /// The message was handled before without an answer, so it may be the only one of this job.
     /// </param>
     public async Task<MessageOutcome> ProcessAsync(Guid jobId, bool retried, CancellationToken stopping)
     {
@@ -103,8 +103,9 @@ public sealed class JobProcessor(
     {
         if (!await db.TryClaimJobAsync(jobId, claimedUntil, stopping))
         {
-            if (retried && await db.Jobs.AnyAsync(
-                j => j.Id == jobId && (j.Status == JobStatus.Pending || j.Status == JobStatus.InProgress), stopping))
+            // Released since we tried: nobody else may have a message for it. A job that another worker
+            // still owns must not keep a place here: if that worker is gone, the sweeper brings the job back.
+            if (retried && await db.Jobs.AnyAsync(j => j.Id == jobId && j.Status == JobStatus.Pending, stopping))
             {
                 return MessageOutcome.Wait;
             }

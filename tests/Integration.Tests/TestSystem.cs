@@ -160,6 +160,18 @@ public sealed class TestSystem : IAsyncDisposable
     public Task<uint> CountDeadLettersAsync() =>
         WithChannelAsync(channel => channel.MessageCountAsync(JobTopology.DeadLetterQueue));
 
+    /// <summary>Takes every message and disconnects without an answer, as a crashed worker does.</summary>
+    public Task<int> CrashWithEveryMessageAsync() => WithChannelAsync(async channel =>
+    {
+        var messages = 0;
+        while (await channel.BasicGetAsync(JobTopology.Queue, autoAck: false) is not null)
+        {
+            messages++;
+        }
+
+        return messages;
+    });
+
     public Task<uint> DeleteQueueAsync() => WithChannelAsync(channel => channel.QueueDeleteAsync(JobTopology.Queue));
 
     public Task<uint> CountMessagesAsync() => WithChannelAsync(channel => channel.MessageCountAsync(JobTopology.Queue));
