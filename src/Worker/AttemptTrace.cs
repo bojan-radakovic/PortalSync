@@ -37,12 +37,21 @@ internal sealed class AttemptTrace : IAsyncDisposable
     /// <summary>Saves the trace, once. A failure here is only logged: it must not hide the one we record.</summary>
     public Task SaveAsync() => _save.Value;
 
-    public static void Delete(string path)
+    /// <summary>Never throws: a file that stays behind must not change the result of a job.</summary>
+    public static void Delete(string path, ILogger logger)
     {
-        if (Directory.Exists(Path.GetDirectoryName(Path.GetFullPath(path))))
+        try
         {
             File.Delete(path);
             File.Delete(ScreenshotPath(path));
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // No attempt of this run has saved a trace.
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning("Could not delete an old trace: {Error}", e.Message);
         }
     }
 

@@ -80,7 +80,7 @@ public sealed class JobProcessor(
                 return await updater.UpdateAsync(job.OrderNumber, job.TargetStatus, tracePath, MarkSaveAttempt, ct);
             }, timeout.Token);
 
-            AttemptTrace.Delete(tracePath); // of an earlier attempt
+            AttemptTrace.Delete(tracePath, logger); // of an earlier attempt
             job.ConfirmationId = result.ConfirmationId;
             // Already at the target after a save of ours: that save worked, only its answer was lost.
             var succeeded = result.Changed || job.SaveAttemptedAt is not null;
@@ -91,7 +91,7 @@ public sealed class JobProcessor(
         catch (Exception) when (stopping.IsCancellationRequested)
         {
             logger.LogInformation("The worker is stopping, job returned to the queue");
-            AttemptTrace.Delete(tracePath);
+            AttemptTrace.Delete(tracePath, logger);
             job.Status = JobStatus.Pending;
             return MessageOutcome.Requeue;
         }
