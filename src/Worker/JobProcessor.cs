@@ -12,6 +12,9 @@ public enum MessageOutcome
     DeadLetter,
     Requeue,
 
+    /// <summary>The portal is paused: put the message back and stop taking new ones.</summary>
+    Paused,
+
     /// <summary>Keep the message and try again: the job is unfinished, but its claim has not run out.</summary>
     Wait
 }
@@ -21,6 +24,7 @@ public sealed class JobProcessor(
     IServiceScopeFactory scopes, OrderUpdater updater, ResiliencePipelineProvider<string> pipelines,
     IOptions<WorkerOptions> options, ILogger<JobProcessor> logger)
 {
+    private const int LayoutFailureLimit = 3;
     private static readonly TimeSpan ReleaseDelay = TimeSpan.FromSeconds(2);
 
     /// <param name="retried">
@@ -31,7 +35,25 @@ public sealed class JobProcessor(
         var claimedUntil = JobClaims.EndOfClaim(TimeSpan.FromSeconds(options.Value.ClaimSeconds));
         try
         {
-            return await ClaimAndRunAsync(jobId, claimedUntil, retried, stopping);
+            await using var scope = scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<PortalSyncDbContext>();
+
+            var portal = await db.GetPortalStateAsync(stopping);
+            if (!portal.IsPaused)
+            {
+                return await ClaimAndRunAsync(db, jobId, claimedUntil, trial: null, retried, stopping);
+            }
+
+            // Once the breaker's pause has run out, one job at a time tests the portal.
+            if (portal.IsPausedAt(DateTimeOffset.UtcNow) || !await db.TryStartTrialAsync(claimedUntil, stopping))
+            {
+                return MessageOutcome.Paused;
+            }
+
+            logger.LogInformation("The pause is over, job {JobId} tests the portal", jobId);
+            var outcome = await ClaimAndRunAsync(db, jobId, claimedUntil, claimedUntil, retried, stopping);
+            await ReleaseAsync(jobId, claimedUntil, stopping); // the trial, unless its result already ended it
+            return outcome;
         }
         catch (Exception e)
         {
@@ -46,7 +68,10 @@ public sealed class JobProcessor(
         }
     }
 
-    /// <summary>Tries until the database answers. Otherwise this worker would wait for its own claim to run out.</summary>
+    /// <summary>
+    /// Gives up the claim and the trial, if they are still ours. Tries until the database answers,
+    /// otherwise this worker would wait for itself until they run out.
+    /// </summary>
     private async Task ReleaseAsync(Guid jobId, DateTimeOffset claimedUntil, CancellationToken stopping)
     {
         while (true)
@@ -54,8 +79,9 @@ public sealed class JobProcessor(
             try
             {
                 await using var scope = scopes.CreateAsyncScope();
-                await scope.ServiceProvider.GetRequiredService<PortalSyncDbContext>()
-                    .ReleaseJobAsync(jobId, claimedUntil, CancellationToken.None);
+                var db = scope.ServiceProvider.GetRequiredService<PortalSyncDbContext>();
+                await db.ReleaseJobAsync(jobId, claimedUntil, CancellationToken.None);
+                await db.EndTrialAsync(claimedUntil, CancellationToken.None);
                 return;
             }
             catch (Exception e)
@@ -72,11 +98,9 @@ public sealed class JobProcessor(
     }
 
     private async Task<MessageOutcome> ClaimAndRunAsync(
-        Guid jobId, DateTimeOffset claimedUntil, bool retried, CancellationToken stopping)
+        PortalSyncDbContext db, Guid jobId, DateTimeOffset claimedUntil, DateTimeOffset? trial, bool retried,
+        CancellationToken stopping)
     {
-        await using var scope = scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<PortalSyncDbContext>();
-
         if (!await db.TryClaimJobAsync(jobId, claimedUntil, stopping))
         {
             if (retried && await db.Jobs.AnyAsync(
@@ -108,7 +132,33 @@ public sealed class JobProcessor(
             return MessageOutcome.Wait; // until the job is finished
         }
 
+        await UpdateBreakerAsync(db, job, trial);
         return outcome;
+    }
+
+    /// <summary>The result of the job is stored by now, so a failure here is only logged.</summary>
+    private async Task UpdateBreakerAsync(PortalSyncDbContext db, Job job, DateTimeOffset? trial)
+    {
+        try
+        {
+            if (job is { Status: JobStatus.Succeeded, ConfirmationId: not null })
+            {
+                await db.RecordSaveAsync(trial);
+            }
+            else if (job is { Status: JobStatus.Failed, ErrorType: ErrorType.LayoutChanged })
+            {
+                var until = DateTimeOffset.UtcNow.AddSeconds(options.Value.LayoutPauseSeconds);
+                if (await db.RecordLayoutFailureAsync(LayoutFailureLimit, until))
+                {
+                    logger.LogError("The pages of the portal have changed, so it is paused until {PausedUntil}. "
+                        + "Update the worker, or resume once the portal is fixed", until);
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            logger.LogError(e, "Could not update the state of the portal");
+        }
     }
 
     private async Task<MessageOutcome> RunAsync(PortalSyncDbContext db, Job job, CancellationToken stopping)

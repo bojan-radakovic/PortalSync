@@ -37,6 +37,7 @@ public static class ApiApp
         app.MapGet("/health", () => Results.Ok()).ExcludeFromDescription();
         app.MapRuns();
         app.MapJobs();
+        app.MapPortal();
 
         return app;
     }

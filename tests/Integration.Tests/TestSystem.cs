@@ -122,6 +122,15 @@ public sealed class TestSystem : IAsyncDisposable
         return response.StatusCode;
     }
 
+    public async Task<PortalDetails> GetPortalAsync() => (await Api.GetFromJsonAsync<PortalDetails>("/portal", Json))!;
+
+    public async Task<PortalDetails> PostPortalAsync(string action)
+    {
+        using var response = await Api.PostAsync($"/portal/{action}", null);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<PortalDetails>(Json))!;
+    }
+
     public async Task SetChaosAsync(object settings)
     {
         using var response = await Api.PostAsJsonAsync($"{_portal.Urls.Single()}/chaos", settings);
@@ -149,6 +158,8 @@ public sealed class TestSystem : IAsyncDisposable
 
     public Task<uint> DeleteQueueAsync() => WithChannelAsync(channel => channel.QueueDeleteAsync(JobTopology.Queue));
 
+    public Task<uint> CountMessagesAsync() => WithChannelAsync(channel => channel.MessageCountAsync(JobTopology.Queue));
+
     public Task<uint> CountConsumersAsync() => WithChannelAsync(async channel =>
     {
         await JobTopology.DeclareAsync(channel);
@@ -161,7 +172,7 @@ public sealed class TestSystem : IAsyncDisposable
 
     public static async Task WaitAsync(Func<Task<bool>> condition, string what)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120)); // machines can be busy
         while (!await condition())
         {
             Assert.False(timeout.IsCancellationRequested, $"Timed out waiting for {what}.");

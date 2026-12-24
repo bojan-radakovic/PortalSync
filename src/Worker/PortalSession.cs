@@ -54,31 +54,37 @@ public sealed class PortalSession(
 
     private async Task<IBrowserContext> RestoreContextAsync(CancellationToken ct)
     {
-        if (File.Exists(_statePath))
+        var browser = await browsers.GetAsync(ct);
+        if (!File.Exists(_statePath))
         {
-            try
-            {
-                return await NewContextAsync(_statePath, ct);
-            }
-            catch (Exception e) when (!ct.IsCancellationRequested)
-            {
-                // Only the type: the message can quote the file, and the file holds cookies.
-                logger.LogWarning("The saved session cannot be used ({Error}), a new login follows", e.GetType().Name);
-            }
+            return await NewContextAsync(browser, statePath: null);
         }
 
-        return await NewContextAsync(statePath: null, ct);
+        try
+        {
+            return await NewContextAsync(browser, _statePath);
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested)
+        {
+            // In the same browser: if that one died, this fails too and the job is tried again. A new
+            // browser would open without the session, although nothing is wrong with it.
+            var context = await NewContextAsync(browser, statePath: null);
+            // Only the type: the message can quote the file, and the file holds cookies.
+            logger.LogWarning("The saved session cannot be used ({Error}), a new login follows", e.GetType().Name);
+            return context;
+        }
     }
 
     private async Task LogInAsync(CancellationToken ct)
     {
-        await using var context = await NewContextAsync(statePath: null, ct);
+        await using var context = await NewContextAsync(await browsers.GetAsync(ct), statePath: null);
         await using var cancellation = context.CloseOn(ct);
 
         var page = await context.NewPageAsync(ct);
         await page.OpenAsync("/login");
+        await page.WaitForAnyAsync("page-login");
         await FillCredentialsAsync(page, ct);
-        await page.SubmitAsync(page.GetByRole(AriaRole.Button, new() { Name = "Log in" }));
+        await page.SubmitAsync(await page.ButtonAsync("Log in"));
 
         // A rejected login shows the login page again.
         if (await page.WaitForAnyAsync("page-orders", "page-login") == "page-login")
@@ -94,10 +100,10 @@ public sealed class PortalSession(
     {
         try
         {
-            await page.GetByLabel("Email").FillAsync(portal.Value.Email);
-            await page.GetByLabel("Password").FillAsync(portal.Value.Password);
+            await page.FillFieldAsync("Email", portal.Value.Email);
+            await page.FillFieldAsync("Password", portal.Value.Password);
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not PortalException)
         {
             ct.ThrowIfCancellationRequested();
             var type = PortalErrors.Classify(e) == ErrorType.Transient ? ErrorType.Transient : ErrorType.SessionError;
@@ -131,9 +137,8 @@ public sealed class PortalSession(
         }
     }
 
-    private async Task<IBrowserContext> NewContextAsync(string? statePath, CancellationToken ct)
+    private async Task<IBrowserContext> NewContextAsync(IBrowser browser, string? statePath)
     {
-        var browser = await browsers.GetAsync(ct);
         var context = await browser.NewContextAsync(new() { BaseURL = portal.Value.BaseUrl, StorageStatePath = statePath });
         context.SetDefaultTimeout(worker.Value.PageTimeoutSeconds * 1000);
         return context;

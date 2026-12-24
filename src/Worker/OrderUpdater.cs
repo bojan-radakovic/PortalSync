@@ -56,8 +56,8 @@ public sealed class OrderUpdater(PortalSession session, ILogger<OrderUpdater> lo
             return null;
         }
 
-        await page.GetByLabel("Order number").FillAsync(orderNumber);
-        await page.GetByRole(AriaRole.Button, new() { Name = "Search" }).ClickThroughAsync();
+        await page.FillFieldAsync("Order number", orderNumber);
+        await (await page.ButtonAsync("Search")).ClickThroughAsync();
         switch (await page.WaitForAnyAsync("order-status", "order-not-found", "page-login"))
         {
             case "page-login":
@@ -67,26 +67,26 @@ public sealed class OrderUpdater(PortalSession session, ILogger<OrderUpdater> lo
         }
 
         // Check before acting: a repeated job must not save again.
-        var current = await page.GetByTestId("order-status").InnerTextAsync();
-        if (current.Trim() == target.ToString())
+        if (await page.TextAsync("order-status") == target.ToString())
         {
             return new UpdateResult(Changed: false, ConfirmationId: null);
         }
 
-        await page.GetByRole(AriaRole.Link, new() { Name = "Edit" }).ClickThroughAsync();
+        await (await page.LinkAsync("Edit")).ClickThroughAsync();
         if (await page.WaitForAnyAsync("page-order-edit", "page-login") == "page-login")
         {
             return null;
         }
 
-        await page.GetByLabel("Status").SelectOptionAsync(new SelectOptionValue { Label = target.ToString() });
-        await page.SubmitAsync(page.GetByRole(AriaRole.Button, new() { Name = "Save" }), beforeSave);
+        await page.SelectOptionInFieldAsync("Status", target.ToString());
+        var save = await page.ButtonAsync("Save");
+        await beforeSave();
+        await page.SubmitAsync(save);
         if (await page.WaitForAnyAsync("page-confirmation", "page-login") == "page-login")
         {
             return null;
         }
 
-        var confirmationId = await page.GetByTestId("confirmation-id").InnerTextAsync();
-        return new UpdateResult(Changed: true, confirmationId.Trim());
+        return new UpdateResult(Changed: true, await page.TextAsync("confirmation-id"));
     }
 }
