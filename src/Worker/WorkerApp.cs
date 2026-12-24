@@ -26,6 +26,7 @@ public static class WorkerApp
             .Validate(CheckAnnotations)
             .ValidateOnStart();
 
+        builder.AddTelemetry("worker");
         builder.Services.AddDbContext<PortalSyncDbContext>(o => o.UseNpgsql(postgres));
         builder.Services.AddSingleton<IConnectionFactory>(new ConnectionFactory
         {

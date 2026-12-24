@@ -11,6 +11,8 @@ services:
     ports: !reset []
     volumes:
       - ${E2E_TRACES}:/app/traces:ro
+  telemetry:
+    ports: !reset []
   traces-owner:
     volumes:
       - ${E2E_TRACES}:/app/traces

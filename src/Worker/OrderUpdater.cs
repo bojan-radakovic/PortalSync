@@ -16,7 +16,7 @@ public sealed class OrderUpdater(PortalSession session, ILogger<OrderUpdater> lo
     {
         for (var refreshed = false; ; refreshed = true)
         {
-            var (context, sessionId) = await session.OpenContextAsync(ct);
+            var (context, sessionId) = await Telemetry.StepAsync("open the browser session", () => session.OpenContextAsync(ct));
             await using (context)
             {
                 await using var trace = await AttemptTrace.StartAsync(context, tracePath, logger, ct);
@@ -50,15 +50,23 @@ public sealed class OrderUpdater(PortalSession session, ILogger<OrderUpdater> lo
     private static async Task<UpdateResult?> TryUpdateAsync(
         IPage page, string orderNumber, OrderStatus target, Func<Task> beforeSave)
     {
-        await page.OpenAsync("/orders");
-        if (await page.WaitForAnyAsync("page-orders", "page-login") == "page-login")
+        var first = await Telemetry.StepAsync("open the orders page", async () =>
+        {
+            await page.OpenAsync("/orders");
+            return await page.WaitForAnyAsync("page-orders", "page-login");
+        });
+        if (first == "page-login")
         {
             return null;
         }
 
-        await page.FillFieldAsync("Order number", orderNumber);
-        await (await page.ButtonAsync("Search")).ClickThroughAsync();
-        switch (await page.WaitForAnyAsync("order-status", "order-not-found", "page-login"))
+        var found = await Telemetry.StepAsync("find the order", async () =>
+        {
+            await page.FillFieldAsync("Order number", orderNumber);
+            await (await page.ButtonAsync("Search")).ClickThroughAsync();
+            return await page.WaitForAnyAsync("order-status", "order-not-found", "page-login");
+        });
+        switch (found)
         {
             case "page-login":
                 return null;
@@ -72,17 +80,25 @@ public sealed class OrderUpdater(PortalSession session, ILogger<OrderUpdater> lo
             return new UpdateResult(Changed: false, ConfirmationId: null);
         }
 
-        await (await page.LinkAsync("Edit")).ClickThroughAsync();
-        if (await page.WaitForAnyAsync("page-order-edit", "page-login") == "page-login")
+        var form = await Telemetry.StepAsync("open the form", async () =>
+        {
+            await (await page.LinkAsync("Edit")).ClickThroughAsync();
+            return await page.WaitForAnyAsync("page-order-edit", "page-login");
+        });
+        if (form == "page-login")
         {
             return null;
         }
 
-        await page.SelectOptionInFieldAsync("Status", target.ToString());
-        var save = await page.ButtonAsync("Save");
-        await beforeSave();
-        await page.SubmitAsync(save);
-        if (await page.WaitForAnyAsync("page-confirmation", "page-login") == "page-login")
+        var saved = await Telemetry.StepAsync("save", async () =>
+        {
+            await page.SelectOptionInFieldAsync("Status", target.ToString());
+            var save = await page.ButtonAsync("Save");
+            await beforeSave();
+            await page.SubmitAsync(save);
+            return await page.WaitForAnyAsync("page-confirmation", "page-login");
+        });
+        if (saved == "page-login")
         {
             return null;
         }

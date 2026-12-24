@@ -19,6 +19,9 @@ readable, and ask before adding any dependency not listed here.
 - `Microsoft.Extensions.Resilience` (Polly-based) for retries
 - `Microsoft.AspNetCore.OpenApi` for the API document, `Swashbuckle.AspNetCore.SwaggerUI`
   for the UI only
+- OpenTelemetry (`OpenTelemetry.Extensions.Hosting`, `OpenTelemetry.Exporter.OpenTelemetryProtocol`,
+  `OpenTelemetry.Instrumentation.AspNetCore`, `Npgsql.OpenTelemetry`), shown in the standalone Aspire
+  dashboard (`mcr.microsoft.com/dotnet/aspire-dashboard`)
 - `Microsoft.EntityFrameworkCore.Design` and the `dotnet-ef` tool, only to create migrations
 - xUnit for tests; `Testcontainers.PostgreSql` and `Testcontainers.RabbitMq` for
   integration tests
@@ -85,7 +88,7 @@ A deliberately simple portal that behaves like a real third-party system.
 - `Job`: `Id`, `RunId`, `OrderNumber`, `TargetStatus`, `Status`
   (`Pending`, `InProgress`, `Succeeded`, `Skipped`, `Failed`), `Attempts`, `ErrorType`,
   `LastError`, `ConfirmationId`, `TracePath`, `LastPublishedAt`, `ClaimedUntil`,
-  `SaveAttemptedAt`, `UpdatedAt`.
+  `SaveAttemptedAt`, `TimelineId` (the trace of the last time a worker ran it), `UpdatedAt`.
 - Unique index on (`RunId`, `OrderNumber`).
 - Optimistic concurrency on `Job` using PostgreSQL `xmin`, so a worker that lost its claim
   cannot overwrite a newer result.
@@ -112,7 +115,8 @@ A deliberately simple portal that behaves like a real third-party system.
 - `GET /jobs` — jobs, newest first, in pages. `search` finds a part of an order number, a
   confirmation id or a job id; `status` and `runId` narrow the list. `%` and `_` are plain text.
 - `GET /jobs/{id}` — everything about one job. `GET /jobs/{id}/trace` and `/screenshot` send the
-  files of a failed job. Their path is built from ids, never from text of a caller.
+  files of a failed job. Their path is built from ids, never from text of a caller. `timelineUrl`
+  opens the steps of the job in the telemetry dashboard, when `Telemetry:DashboardUrl` is set.
 - `/demo/chaos` — passes the chaos settings on to the fake portal. Exists only when
   `Demo:PortalUrl` is set, because a real portal has nothing like it.
 - `GET /portal` — whether the portal is paused, until when, and how many layout failures in a row.
@@ -148,10 +152,10 @@ A deliberately simple portal that behaves like a real third-party system.
 1. If the portal is paused, return the message as described above and stop.
 2. Claim the job with one atomic update: set `InProgress` and `ClaimedUntil` where the job
    is `Pending`, or is `InProgress` with an expired `ClaimedUntil`. If no row changes, the
-   message is a duplicate or the job is already finished: ack and stop. The exception is an
-   unfinished job whose message was redelivered or failed here before, for example during a
-   database outage: its owner may be gone, so keep the message and try again until the job is
-   finished or its claim runs out.
+   message is a duplicate or the job is already finished: ack and stop. A job that
+   another worker owns is let go too, even when its message was redelivered: keeping it would take
+   the place of other jobs, and if the owner is gone, the sweeper brings the job back. Only a
+   redelivered message of a job that was released in the same moment is kept and tried again.
 3. Create a context from the saved storage state if it exists.
 4. Open the order. The session can expire at any point, so after every navigation, including
    the one after Save, look for the `page-login` marker first. If it is there, refresh the
@@ -215,11 +219,12 @@ claim. A job that hits the limit fails as `Transient`.
 #### Recovery
 
 A background sweeper in the worker republishes jobs that would otherwise be stuck. It runs
-only while the portal is not paused and picks jobs whose `LastPublishedAt` is older than
-5 minutes (`Worker:StuckAfterSeconds`) and that are either:
+only while the portal is not paused and picks jobs that are either:
 
-- `Pending` (the Api stopped between the database write and the publish), or
-- `InProgress` with an expired `ClaimedUntil` (a worker crashed).
+- `Pending`, with a `LastPublishedAt` older than 5 minutes (`Worker:StuckAfterSeconds`): the Api
+  stopped between the database write and the publish, or
+- `InProgress` with an expired `ClaimedUntil` (a worker crashed), unless a message was published
+  after the claim ran out and less than 5 minutes ago.
 
 It looks every `Worker:SweepSeconds` (default 60) and at up to 100 jobs at a time.
 
@@ -242,6 +247,16 @@ turns the extra message into a no-op.
 - The storage state file and the traces are treated as secrets and are git-ignored. Traces
   do not contain the password, but can still contain session cookies and page data, so only the
   user can open the folder. Nothing deletes old traces.
+
+#### Telemetry
+
+- Every job has a trace of its own, from the publish in the Api through the queue to each step in the
+  portal. It links to the request that started it. RabbitMQ.Client carries the trace in the message
+  headers. A retry or the sweeper starts a new trace.
+- Traces and logs are sent only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. Nothing depends on the
+  dashboard: when it is down, the data is lost and the jobs go on.
+- An error in a trace has its text only when we wrote it ourselves, because Playwright quotes
+  what it typed. Requests that only read, and the regular checks of the worker, are left out.
 
 ### RabbitMQ topology
 
@@ -323,7 +338,7 @@ fail, so a run of 50 has roughly a one in three chance of at least one failed jo
   trace path in the Api is relative, so it is also the path from the root of the repository.
 - Accept: on a clean machine with only Docker, `docker compose up` starts everything and the
   README steps reproduce every chaos scenario.
-- README: what the project shows, a short recording of a failure, its trace and the recovery,
+- README: what the project shows, a short recording of a failure and the recovery (since phase 5b on the page),
   a Mermaid architecture diagram, how to run it, the chaos scenarios, design decisions and
   trade-offs (including the delivery guarantee), and what would change on Azure in
   production (Service Bus with dead-letter queues and duplicate detection, Key Vault with
@@ -333,6 +348,13 @@ fail, so a run of 50 has roughly a one in three chance of at least one failed jo
 - The page and the endpoints it needs, as described under Api. No migration: ids are UUIDv7, so
   they already sort by time.
 - Integration tests click through a changed form, its trace, the resume and a retry.
+
+### Phase 5b — telemetry and several workers
+- One trace follows a job through all services, linked from the job on the page. The E2E test reads it
+  from the dashboard, and checks that the password is in neither the traces nor the logs there.
+- Two workers share a run. When one is killed, the other goes on with the waiting jobs at once, and
+  the jobs of the dead one come back when their claims run out. Nothing is saved twice.
+- README: both of these, a CI badge, and a recording of the page and a timeline.
 
 ## Out of scope
 

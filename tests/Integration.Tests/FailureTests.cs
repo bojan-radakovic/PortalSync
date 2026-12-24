@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
@@ -141,11 +142,23 @@ public sealed class FailureTests(Infrastructure infrastructure)
             </body>
             """, "text/html"));
         await portal.StartAsync();
+        var steps = new ConcurrentQueue<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "PortalSync",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = steps.Enqueue
+        };
+        ActivitySource.AddActivityListener(listener);
 
         await using var system = await TestSystem.StartAsync(infrastructure);
         var runId = await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
         await system.StartWorkerAsync($"--Portal:BaseUrl={portal.Urls.Single()}");
         await system.WaitForHandledAsync(1);
+
+        Assert.Contains(steps, step => step is { OperationName: "log in", Status: ActivityStatusCode.Error });
+        Assert.All(steps, step => Assert.DoesNotContain(TestSystem.Password,
+            $"{step.StatusDescription} {string.Join(' ', step.TagObjects)} {string.Join(' ', step.Events.SelectMany(e => e.Tags))}"));
 
         Assert.DoesNotContain(TestSystem.Password, await system.Api.GetStringAsync($"/runs/{runId}"));
         Assert.Equal(ErrorType.LayoutChanged, Assert.Single((await system.GetRunAsync(runId)).FailedJobs).ErrorType);

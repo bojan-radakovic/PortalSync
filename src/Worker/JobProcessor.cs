@@ -15,7 +15,7 @@ public enum MessageOutcome
     /// <summary>The portal is paused: put the message back and stop taking new ones.</summary>
     Paused,
 
-    /// <summary>Keep the message and try again: the job is unfinished, but its claim has not run out.</summary>
+    /// <summary>Keep the message and try again soon, for example when the database does not answer.</summary>
     Wait
 }
 
@@ -28,7 +28,7 @@ public sealed class JobProcessor(
     private static readonly TimeSpan ReleaseDelay = TimeSpan.FromSeconds(2);
 
     /// <param name="retried">
-    /// The message was handled before without an answer, so the owner of the claim may be gone.
+    /// The message was handled before without an answer, so it may be the only one of this job.
     /// </param>
     public async Task<MessageOutcome> ProcessAsync(Guid jobId, bool retried, CancellationToken stopping)
     {
@@ -103,8 +103,9 @@ public sealed class JobProcessor(
     {
         if (!await db.TryClaimJobAsync(jobId, claimedUntil, stopping))
         {
-            if (retried && await db.Jobs.AnyAsync(
-                j => j.Id == jobId && (j.Status == JobStatus.Pending || j.Status == JobStatus.InProgress), stopping))
+            // Released since we tried: nobody else may have a message for it. A job that another worker
+            // still owns must not keep a place here: if that worker is gone, the sweeper brings the job back.
+            if (retried && await db.Jobs.AnyAsync(j => j.Id == jobId && j.Status == JobStatus.Pending, stopping))
             {
                 return MessageOutcome.Wait;
             }
@@ -166,6 +167,11 @@ public sealed class JobProcessor(
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         timeout.CancelAfter(TimeSpan.FromSeconds(options.Value.JobTimeoutSeconds));
 
+        using var timeline = Telemetry.StartStep("update order");
+        timeline?.SetTag("job.id", job.Id).SetTag("run.id", job.RunId)
+            .SetTag("order.number", job.OrderNumber).SetTag("order.target", job.TargetStatus);
+        job.TimelineId = timeline?.TraceId.ToString();
+
         var databaseFailed = false;
         var tracePath = TraceFiles.Trace(options.Value.TracesPath, job.RunId, job.Id);
 
@@ -175,7 +181,8 @@ public sealed class JobProcessor(
             {
                 job.Attempts++;
                 AttemptTrace.Delete(tracePath, logger); // of an earlier attempt
-                return await updater.UpdateAsync(job.OrderNumber, job.TargetStatus, tracePath, MarkSaveAttempt, ct);
+                return await Telemetry.StepAsync($"attempt {job.Attempts}", () =>
+                    updater.UpdateAsync(job.OrderNumber, job.TargetStatus, tracePath, MarkSaveAttempt, ct));
             }, timeout.Token);
 
             AttemptTrace.Delete(tracePath, logger); // of the page that asked for a login
@@ -183,6 +190,7 @@ public sealed class JobProcessor(
             // Already at the target after a save of ours: that save worked, only its answer was lost.
             var succeeded = result.Changed || job.SaveAttemptedAt is not null;
             job.Status = succeeded ? JobStatus.Succeeded : JobStatus.Skipped;
+            timeline?.SetTag("job.status", job.Status);
             logger.LogInformation("Job {Status}, confirmation id {ConfirmationId}", job.Status, job.ConfirmationId ?? "none");
             return MessageOutcome.Ack;
         }
@@ -200,6 +208,8 @@ public sealed class JobProcessor(
             (job.ErrorType, job.LastError) = timeout.IsCancellationRequested && e is not PortalException
                 ? (ErrorType.Transient, "The job took too long.")
                 : (PortalErrors.Classify(e), e.Message);
+            timeline?.SetTag("job.status", job.Status).SetTag("job.error", job.ErrorType);
+            timeline.Fail(e);
             logger.LogError(e, "Job failed as {ErrorType}", job.ErrorType);
             return MessageOutcome.DeadLetter;
         }

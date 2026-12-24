@@ -30,6 +30,30 @@ public sealed class RecoveryTests(Infrastructure infrastructure)
     }
 
     [Fact]
+    public async Task Jobs_of_a_crashed_worker_do_not_block_another_one()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        var runId = await system.CreateRunAsync(new { count = 13 });
+        var crashed = await system.QueryAsync(db => db.Jobs.OrderBy(j => j.Id).Take(3).Select(j => j.Id).ToListAsync());
+        await system.QueryAsync(db => db.Jobs.Where(j => crashed.Contains(j.Id)).ExecuteUpdateAsync(set => set
+            .SetProperty(j => j.Status, JobStatus.InProgress)
+            .SetProperty(j => j.ClaimedUntil, DateTimeOffset.UtcNow.AddMinutes(10))));
+        Assert.Equal(13, await system.CrashWithEveryMessageAsync());
+
+        await system.StartWorkerAsync("--Worker:SweepSeconds=1"); // three jobs at a time, as many as are claimed
+        await system.WaitForHandledAsync(13);
+        var counts = (await system.GetRunAsync(runId)).Counts;
+        Assert.Equal((3, 10), (counts[JobStatus.InProgress],
+            counts.GetValueOrDefault(JobStatus.Succeeded) + counts.GetValueOrDefault(JobStatus.Skipped)));
+
+        // The claims run out. The jobs come back although they were published only seconds ago.
+        await system.QueryAsync(db => db.Jobs.Where(j => crashed.Contains(j.Id)).ExecuteUpdateAsync(set => set
+            .SetProperty(j => j.ClaimedUntil, DateTimeOffset.UtcNow)));
+        await TestSystem.WaitAsync(async () => (await system.GetRunAsync(runId)).Status == "Completed", "the run");
+        Assert.All(system.PortalOrders.StoredSaves(), order => Assert.Equal(1, order.Value));
+    }
+
+    [Fact]
     public async Task Job_that_was_never_published_is_picked_up()
     {
         await using var system = await StartWithJobAsync();
@@ -46,6 +70,8 @@ public sealed class RecoveryTests(Infrastructure infrastructure)
     [InlineData(JobStatus.Pending, -10, null, true)]
     [InlineData(JobStatus.Pending, 0, null, false)] // published just now
     [InlineData(JobStatus.InProgress, -10, -1, true)]
+    [InlineData(JobStatus.InProgress, -2, -1, true)] // the claim ran out after the last message
+    [InlineData(JobStatus.InProgress, -1, -2, false)] // a message was sent since then
     [InlineData(JobStatus.InProgress, -10, 1, false)] // a worker still owns it
     [InlineData(JobStatus.Failed, -10, null, false)]
     [InlineData(JobStatus.Succeeded, -10, null, false)]
