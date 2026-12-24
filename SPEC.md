@@ -335,7 +335,7 @@ fail, so a run of 50 has roughly a one in three chance of at least one failed jo
   trace path in the Api is relative, so it is also the path from the root of the repository.
 - Accept: on a clean machine with only Docker, `docker compose up` starts everything and the
   README steps reproduce every chaos scenario.
-- README: what the project shows, a short recording of a failure, its trace and the recovery,
+- README: what the project shows, a short recording of a failure and the recovery (since phase 5b on the page),
   a Mermaid architecture diagram, how to run it, the chaos scenarios, design decisions and
   trade-offs (including the delivery guarantee), and what would change on Azure in
   production (Service Bus with dead-letter queues and duplicate detection, Key Vault with
@@ -351,6 +351,7 @@ fail, so a run of 50 has roughly a one in three chance of at least one failed jo
   from the dashboard, and checks that the password is in neither the traces nor the logs there.
 - Two workers share a run. When one is killed, the other goes on with the waiting jobs at once, and
   the jobs of the dead one come back when their claims run out. Nothing is saved twice.
+- README: both of these, a CI badge, and a recording of the page and a timeline.
 
 ## Out of scope
 
