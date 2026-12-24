@@ -54,10 +54,7 @@ fi
 
 check_style() {
   in_container style -- '
-    dotnet restore PortalSync.slnx
-    dotnet format PortalSync.slnx --no-restore --verify-no-changes
-    dotnet list PortalSync.slnx package --vulnerable --include-transitive | tee /tmp/packages
-    ! grep -q "has the following vulnerable packages" /tmp/packages'
+    scripts/style.sh'
 }
 
 check_compose() {
@@ -104,4 +101,6 @@ for group in $groups; do
   tests=("${tests[@]:1}")
   grep -E "^(Total tests| +(Passed|Failed|Skipped)):" "$logs/$group.log" || true
 done
+# After the others, or the machine is so busy that tests run out of time.
+scripts/e2e.sh "$logs/e2e" > "$logs/e2e.log" 2>&1; report "whole system in Docker Compose" $? "$logs/e2e.log"
 exit $failed

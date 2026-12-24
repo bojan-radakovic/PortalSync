@@ -47,7 +47,10 @@ public sealed class TestSystem : IAsyncDisposable
 
     public string StorageStatePath { get; } = Path.Combine(Path.GetTempPath(), $"portalsync-{Guid.NewGuid():N}.json");
 
-    public string TracesPath { get; } = Path.Combine(Path.GetTempPath(), $"portalsync-traces-{Guid.NewGuid():N}");
+    public string TracesPath { get; } = Path.Combine(KeptTraces ?? Path.GetTempPath(), $"portalsync-traces-{Guid.NewGuid():N}");
+
+    /// <summary>Set in CI, which uploads the traces when a test fails.</summary>
+    private static string? KeptTraces => Environment.GetEnvironmentVariable("TEST_TRACES");
 
     public HttpClient Api { get; } = new();
 
@@ -195,7 +198,7 @@ public sealed class TestSystem : IAsyncDisposable
         await QueryAsync(db => db.Database.EnsureDeletedAsync());
         Api.Dispose();
         File.Delete(StorageStatePath);
-        if (Directory.Exists(TracesPath))
+        if (KeptTraces is null && Directory.Exists(TracesPath))
         {
             Directory.Delete(TracesPath, recursive: true);
         }
