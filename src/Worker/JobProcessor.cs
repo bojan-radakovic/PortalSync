@@ -69,15 +69,18 @@ public sealed class JobProcessor(
         timeout.CancelAfter(TimeSpan.FromSeconds(options.Value.JobTimeoutSeconds));
 
         var databaseFailed = false;
+        // Not named after the order: that text comes from the caller and could point outside the folder.
+        var tracePath = Path.Combine(options.Value.TracesPath, job.RunId.ToString(), $"{job.Id}.zip");
 
         try
         {
             var result = await pipelines.GetPipeline(PortalErrors.RetryPipeline).ExecuteAsync(async ct =>
             {
                 job.Attempts++;
-                return await updater.UpdateAsync(job.OrderNumber, job.TargetStatus, MarkSaveAttempt, ct);
+                return await updater.UpdateAsync(job.OrderNumber, job.TargetStatus, tracePath, MarkSaveAttempt, ct);
             }, timeout.Token);
 
+            AttemptTrace.Delete(tracePath); // of an earlier attempt
             job.ConfirmationId = result.ConfirmationId;
             // Already at the target after a save of ours: that save worked, only its answer was lost.
             var succeeded = result.Changed || job.SaveAttemptedAt is not null;
@@ -88,12 +91,14 @@ public sealed class JobProcessor(
         catch (Exception) when (stopping.IsCancellationRequested)
         {
             logger.LogInformation("The worker is stopping, job returned to the queue");
+            AttemptTrace.Delete(tracePath);
             job.Status = JobStatus.Pending;
             return MessageOutcome.Requeue;
         }
         catch (Exception e) when (!databaseFailed) // that is not a failure of the job, so the message is tried again
         {
             job.Status = JobStatus.Failed;
+            job.TracePath = File.Exists(tracePath) ? tracePath : null;
             (job.ErrorType, job.LastError) = timeout.IsCancellationRequested && e is not PortalException
                 ? (ErrorType.Transient, "The job took too long.")
                 : (PortalErrors.Classify(e), e.Message);

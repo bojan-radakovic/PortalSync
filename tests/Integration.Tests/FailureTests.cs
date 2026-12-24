@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Json;
 using Data;
@@ -151,6 +152,64 @@ public sealed class FailureTests(Infrastructure infrastructure)
         // The worker logs the whole exception.
         var error = await Assert.ThrowsAsync<PortalException>(() => system.Session.RefreshAsync(0, CancellationToken.None));
         Assert.DoesNotContain(TestSystem.Password, error.ToString());
+    }
+
+    [Fact]
+    public async Task Database_error_right_before_the_save_does_not_fail_the_job()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        // Only the first try to store SaveAttemptedAt fails. A sequence keeps counting after a rollback.
+        await system.QueryAsync(db => db.Database.ExecuteSqlRawAsync("""
+            CREATE SEQUENCE tries;
+            CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS
+              $$ BEGIN IF nextval('tries') = 1 THEN RAISE 'database trouble'; END IF; RETURN NEW; END $$;
+            CREATE TRIGGER fail_once BEFORE UPDATE ON "Jobs" FOR EACH ROW
+              WHEN (OLD."SaveAttemptedAt" IS NULL AND NEW."SaveAttemptedAt" IS NOT NULL) EXECUTE FUNCTION fail_once();
+            """));
+        await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
+        await system.StartWorkerAsync("--Worker:JobTimeoutSeconds=7", "--Worker:ClaimSeconds=8");
+        await system.WaitForHandledAsync(1);
+
+        Assert.Equal(JobStatus.Succeeded, await system.QueryAsync(db => db.Jobs.Select(j => j.Status).SingleAsync()));
+        Assert.Equal(1, system.PortalOrders.StoredSaves()["ORD-0001"]);
+    }
+
+    [Fact]
+    public async Task Job_survives_a_crashed_browser()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=300");
+        await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
+        await system.StartWorkerAsync("--Worker:RetryDelaySeconds=0.1");
+        await TestSystem.WaitAsync(() => Task.FromResult(system.Session.Logins == 1), "the login");
+
+        await (await system.Browsers.GetAsync(CancellationToken.None)).CloseAsync();
+        await system.WaitForHandledAsync(1);
+
+        var job = await system.QueryAsync(db => db.Jobs.SingleAsync());
+        Assert.Equal((JobStatus.Succeeded, 2), (job.Status, job.Attempts));
+        Assert.Empty(system.TraceFiles()); // the first attempt left one, the second succeeded
+    }
+
+    [Fact]
+    public async Task Job_that_runs_out_of_time_leaves_a_private_trace()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=1500");
+        var runId = await system.CreateRunAsync(Order("../../ORD-0001", "Shipped"));
+        await system.StartWorkerAsync("--Worker:JobTimeoutSeconds=6");
+        await system.WaitForHandledAsync(1);
+
+        var failed = Assert.Single((await system.GetRunAsync(runId)).FailedJobs);
+        Assert.Equal((ErrorType.Transient, "The job took too long."), (failed.ErrorType, failed.LastError));
+        Assert.Equal(Path.Combine(system.TracesPath, $"{runId}", $"{failed.Id}.zip"), failed.TracePath);
+        using var trace = await ZipFile.OpenReadAsync(failed.TracePath!); // a complete file
+        Assert.Contains(trace.Entries, entry => entry.Name.EndsWith(".trace"));
+        Assert.True(File.Exists(Path.ChangeExtension(failed.TracePath, ".png")));
+        if (!OperatingSystem.IsWindows())
+        {
+            var user = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            Assert.Equal(user, File.GetUnixFileMode(system.TracesPath));
+            Assert.Equal(user, File.GetUnixFileMode(Path.GetDirectoryName(failed.TracePath)!));
+        }
     }
 
     private static object Order(string orderNumber, string targetStatus) =>

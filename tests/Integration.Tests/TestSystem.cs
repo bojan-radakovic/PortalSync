@@ -46,11 +46,15 @@ public sealed class TestSystem : IAsyncDisposable
 
     public string StorageStatePath { get; } = Path.Combine(Path.GetTempPath(), $"portalsync-{Guid.NewGuid():N}.json");
 
+    public string TracesPath { get; } = Path.Combine(Path.GetTempPath(), $"portalsync-traces-{Guid.NewGuid():N}");
+
     public HttpClient Api { get; } = new();
 
     public OrderStore PortalOrders => _portal.Services.GetRequiredService<OrderStore>();
 
     public JobConsumer Consumer => _worker!.Services.GetRequiredService<JobConsumer>();
+
+    public BrowserHost Browsers => _worker!.Services.GetRequiredService<BrowserHost>();
 
     public PortalSession Session => _worker!.Services.GetRequiredService<PortalSession>();
 
@@ -85,7 +89,8 @@ public sealed class TestSystem : IAsyncDisposable
     /// <summary>Later settings win, so <paramref name="settings"/> can replace the usual ones.</summary>
     public IHost BuildWorker(params string[] settings) => WorkerApp.Build([
         .. ConnectionStrings, $"--Portal:BaseUrl={_portal.Urls.Single()}", $"--Portal:Email={Email}",
-        $"--Portal:Password={Password}", $"--Worker:StorageStatePath={StorageStatePath}", .. settings]);
+        $"--Portal:Password={Password}", $"--Worker:StorageStatePath={StorageStatePath}",
+        $"--Worker:TracesPath={TracesPath}", .. settings]);
 
     public async Task StartWorkerAsync(params string[] settings)
     {
@@ -121,6 +126,10 @@ public sealed class TestSystem : IAsyncDisposable
             new DbContextOptionsBuilder<PortalSyncDbContext>().UseNpgsql(_postgres).Options);
         return await query(db);
     }
+
+    public IReadOnlyList<string> TraceFiles() => Directory.Exists(TracesPath)
+        ? Directory.GetFiles(TracesPath, "*", SearchOption.AllDirectories)
+        : [];
 
     public Task<uint> CountDeadLettersAsync() =>
         WithChannelAsync(channel => channel.MessageCountAsync(JobTopology.DeadLetterQueue));
@@ -162,5 +171,9 @@ public sealed class TestSystem : IAsyncDisposable
         await QueryAsync(db => db.Database.EnsureDeletedAsync());
         Api.Dispose();
         File.Delete(StorageStatePath);
+        if (Directory.Exists(TracesPath))
+        {
+            Directory.Delete(TracesPath, recursive: true);
+        }
     }
 }

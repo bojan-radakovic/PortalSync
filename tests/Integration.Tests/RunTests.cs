@@ -114,6 +114,7 @@ public sealed class RunTests(Infrastructure infrastructure)
         // Docker kills a container after 10 seconds, which would leave the job InProgress.
         await system.StopWorkerAsync().WaitAsync(TimeSpan.FromSeconds(8));
         Assert.Equal(JobStatus.Pending, await system.QueryAsync(db => db.Jobs.Select(j => j.Status).SingleAsync()));
+        Assert.Empty(system.TraceFiles());
 
         await system.StartWorkerAsync();
         await system.WaitForHandledAsync(1);

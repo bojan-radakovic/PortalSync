@@ -23,6 +23,10 @@ public sealed class WorkerOptions
     /// <summary>Holds session cookies. Treat it as a secret.</summary>
     [Required]
     public string StorageStatePath { get; init; } = "storage-state.json";
+
+    /// <summary>Traces of failed jobs. They hold session cookies too.</summary>
+    [Required]
+    public string TracesPath { get; init; } = "traces";
 }
 
 public sealed class PortalOptions
