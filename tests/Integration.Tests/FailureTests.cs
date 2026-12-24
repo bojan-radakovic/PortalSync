@@ -17,7 +17,7 @@ public sealed class FailureTests(Infrastructure infrastructure)
     [Fact]
     public async Task Job_is_finished_after_a_short_database_outage()
     {
-        await using var system = await TestSystem.StartAsync(infrastructure, portalDelayMs: 200);
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=200");
         await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
         await system.StartWorkerAsync("--Worker:JobTimeoutSeconds=12", "--Worker:ClaimSeconds=13");
         await TestSystem.WaitAsync(
@@ -54,7 +54,7 @@ public sealed class FailureTests(Infrastructure infrastructure)
     [Fact]
     public async Task Jobs_are_saved_once_when_the_broker_connection_is_cut()
     {
-        await using var system = await TestSystem.StartAsync(infrastructure, portalDelayMs: 300);
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=300");
         await using var broker = new BrokerProxy(infrastructure.RabbitMq);
         var runId = await system.CreateRunAsync(new
         {
@@ -75,7 +75,7 @@ public sealed class FailureTests(Infrastructure infrastructure)
     public async Task Blocked_broker_does_not_block_the_api()
     {
         await using var broker = new BrokerProxy(infrastructure.RabbitMq);
-        await using var system = await TestSystem.StartAsync(infrastructure, apiRabbitMq: broker.Uri);
+        await using var system = await TestSystem.StartAsync(infrastructure, broker.Uri, []);
         await system.CreateRunAsync(new { count = 1 });
 
         broker.Block();

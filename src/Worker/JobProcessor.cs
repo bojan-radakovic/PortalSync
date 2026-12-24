@@ -1,6 +1,7 @@
 using Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Polly.Registry;
 
 namespace Worker;
 
@@ -17,7 +18,8 @@ public enum MessageOutcome
 
 /// <summary>Runs one job from claim to stored result.</summary>
 public sealed class JobProcessor(
-    IServiceScopeFactory scopes, OrderUpdater updater, IOptions<WorkerOptions> options, ILogger<JobProcessor> logger)
+    IServiceScopeFactory scopes, OrderUpdater updater, ResiliencePipelineProvider<string> pipelines,
+    IOptions<WorkerOptions> options, ILogger<JobProcessor> logger)
 {
     /// <param name="retried">
     /// The message was handled before without an answer, so the owner of the claim may be gone.
@@ -66,10 +68,15 @@ public sealed class JobProcessor(
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         timeout.CancelAfter(TimeSpan.FromSeconds(options.Value.JobTimeoutSeconds));
 
+        var databaseFailed = false;
+
         try
         {
-            job.Attempts++;
-            var result = await updater.UpdateAsync(job.OrderNumber, job.TargetStatus, MarkSaveAttempt, timeout.Token);
+            var result = await pipelines.GetPipeline(PortalErrors.RetryPipeline).ExecuteAsync(async ct =>
+            {
+                job.Attempts++;
+                return await updater.UpdateAsync(job.OrderNumber, job.TargetStatus, MarkSaveAttempt, ct);
+            }, timeout.Token);
 
             job.ConfirmationId = result.ConfirmationId;
             // Already at the target after a save of ours: that save worked, only its answer was lost.
@@ -84,15 +91,12 @@ public sealed class JobProcessor(
             job.Status = JobStatus.Pending;
             return MessageOutcome.Requeue;
         }
-        catch (Exception e)
+        catch (Exception e) when (!databaseFailed) // that is not a failure of the job, so the message is tried again
         {
             job.Status = JobStatus.Failed;
-            (job.ErrorType, job.LastError) = e switch
-            {
-                PortalException known => (known.Type, known.Message),
-                _ when timeout.IsCancellationRequested => (ErrorType.Transient, "The job took too long."),
-                _ => (ErrorType.Unexpected, e.Message)
-            };
+            (job.ErrorType, job.LastError) = timeout.IsCancellationRequested && e is not PortalException
+                ? (ErrorType.Transient, "The job took too long.")
+                : (PortalErrors.Classify(e), e.Message);
             logger.LogError(e, "Job failed as {ErrorType}", job.ErrorType);
             return MessageOutcome.DeadLetter;
         }
@@ -100,7 +104,15 @@ public sealed class JobProcessor(
         async Task MarkSaveAttempt()
         {
             job.SaveAttemptedAt = DateTimeOffset.UtcNow;
-            await db.SaveChangesAsync(timeout.Token);
+            try
+            {
+                await db.SaveChangesAsync(timeout.Token);
+            }
+            catch (Exception) when (!timeout.IsCancellationRequested)
+            {
+                databaseFailed = true;
+                throw;
+            }
         }
     }
 }

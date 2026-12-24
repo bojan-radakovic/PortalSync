@@ -8,8 +8,13 @@ public sealed class WorkerOptions
     [Range(1, 50)]
     public ushort MaxParallelJobs { get; init; } = 3;
 
+    /// <summary>For all attempts of a job together.</summary>
     [Range(1, 3600)]
     public int JobTimeoutSeconds { get; init; } = 120;
+
+    /// <summary>Wait before the first retry. It grows with every retry.</summary>
+    [Range(0.0, 60.0)]
+    public double RetryDelaySeconds { get; init; } = 1;
 
     /// <summary>Must be longer than the job timeout, so a running job never loses its claim.</summary>
     [Range(1, 7200)]

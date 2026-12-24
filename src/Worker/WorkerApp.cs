@@ -34,6 +34,7 @@ public static class WorkerApp
         builder.Services.AddSingleton<BrowserHost>();
         builder.Services.AddSingleton<PortalSession>();
         builder.Services.AddSingleton<OrderUpdater>();
+        builder.Services.AddPortalRetries();
         builder.Services.AddSingleton<JobProcessor>();
         builder.Services.AddSingleton<JobConsumer>();
         builder.Services.AddHostedService(s => s.GetRequiredService<JobConsumer>());

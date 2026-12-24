@@ -33,13 +33,13 @@ public sealed class TestSystem : IAsyncDisposable
     private readonly WebApplication _api;
     private IHost? _worker;
 
-    private TestSystem(string postgres, string rabbitMq, int portalDelayMs, string apiRabbitMq)
+    private TestSystem(string postgres, string rabbitMq, string apiRabbitMq, string[] portalSettings)
     {
         _postgres = postgres;
         _rabbitMq = rabbitMq;
         _portal = PortalApp.Build([
             "--urls=http://127.0.0.1:0", $"--Portal:Email={Email}", $"--Portal:Password={Password}",
-            "--Portal:SessionMinutes=10", $"--Chaos:DelayMs={portalDelayMs}"]);
+            "--Portal:SessionMinutes=10", .. portalSettings]);
         _api = ApiApp.Build([
             "--urls=http://127.0.0.1:0", .. ConnectionStrings, $"--ConnectionStrings:RabbitMq={apiRabbitMq}"]);
     }
@@ -57,14 +57,18 @@ public sealed class TestSystem : IAsyncDisposable
     private string[] ConnectionStrings =>
         [$"--ConnectionStrings:Postgres={_postgres}", $"--ConnectionStrings:RabbitMq={_rabbitMq}"];
 
+    /// <param name="portalSettings">Later settings win, so these can replace the usual ones.</param>
+    public static Task<TestSystem> StartAsync(Infrastructure infrastructure, params string[] portalSettings) =>
+        StartAsync(infrastructure, infrastructure.RabbitMq, portalSettings);
+
     public static async Task<TestSystem> StartAsync(
-        Infrastructure infrastructure, int portalDelayMs = 0, string? apiRabbitMq = null)
+        Infrastructure infrastructure, string apiRabbitMq, string[] portalSettings)
     {
         var postgres = new NpgsqlConnectionStringBuilder(infrastructure.Postgres)
         {
             Database = $"test_{Guid.NewGuid():N}"
         };
-        var system = new TestSystem(postgres.ConnectionString, infrastructure.RabbitMq, portalDelayMs, apiRabbitMq ?? infrastructure.RabbitMq);
+        var system = new TestSystem(postgres.ConnectionString, infrastructure.RabbitMq, apiRabbitMq, portalSettings);
 
         await system.WithChannelAsync(async channel =>
         {

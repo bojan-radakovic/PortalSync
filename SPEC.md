@@ -49,7 +49,7 @@ README.md
 A deliberately simple portal that behaves like a real third-party system.
 
 - `/login` — email + password form, cookie authentication. Session length from config
-  `Portal:SessionMinutes` (default 2), no sliding expiration, so sessions really expire.
+  `Portal:SessionMinutes` (default 2, fractions allowed), no sliding expiration, so sessions really expire.
 - `/orders` — search by order number, shows the current status or "not found".
 - `/orders/{number}/edit` — status dropdown and a Save button. After saving, a
   confirmation page shows a confirmation id in an element with
@@ -106,7 +106,8 @@ A deliberately simple portal that behaves like a real third-party system.
   type, last error and trace path.
 - `POST /jobs/{id}/retry` — resets a failed job to `Pending`, clears its attempts, error and
   `ClaimedUntil`, sets `LastPublishedAt`, and then republishes it. `SaveAttemptedAt` is kept,
-  because an earlier save may have worked. Any other status returns 409.
+  because an earlier save may have worked. Any other status returns 409, an unknown job 404, and
+  a failed publish 503.
 - `POST /portal/pause` and `POST /portal/resume` — manual kill switch. Resume clears
   `IsPaused`, `PausedUntil` and `ConsecutiveLayoutFailures`. It does not retry failed jobs.
 - Applies the database migrations at startup.
@@ -170,7 +171,7 @@ claim. A job that hits the limit fails as `Transient`.
 
 | Type | How it is recognised | What happens |
 | --- | --- | --- |
-| `Transient` | Network error, HTTP 5xx, or a timeout before any page marker appears | Retry, then `Failed` |
+| `Transient` | Network error, HTTP 5xx, a timeout before any page marker appears, or a crashed browser | Retry, then `Failed` |
 | `LayoutChanged` | Page returned 200 and the marker of the expected page is present, but an expected label or button is missing | No retry, counts toward the circuit breaker |
 | `OrderNotFound` | The orders page says the order does not exist | No retry |
 | `SessionError` | Login form appears again after a refresh, or the login is rejected | No retry |
@@ -182,6 +183,8 @@ claim. A job that hits the limit fails as `Transient`.
 - Retries use exponential backoff and jitter through a resilience pipeline: 3 attempts in
   total (`MaxRetryAttempts = 2`). Every retry starts again from step 3, never from the Save
   click, so an ambiguous save is checked before it is repeated.
+- A failed write to the database is not a failure of the job. The message is kept and handled
+  again (see step 2).
 - Every final failure marks the job `Failed` with its `ErrorType` and `LastError`, then
   rejects the message without requeue so it goes to the dead-letter queue.
 - Circuit breaker: each `LayoutChanged` atomically increases `ConsecutiveLayoutFailures` and
@@ -198,6 +201,9 @@ only while the portal is not paused and picks jobs whose `LastPublishedAt` is ol
 - `Pending` (the Api stopped between the database write and the publish), or
 - `InProgress` with an expired `ClaimedUntil` (a worker crashed).
 
+It looks every `Worker:SweepSeconds` (default 60) and at up to 100 jobs at a time. The pause check
+comes with the pause itself in phase 3b.
+
 For each one it first sets `LastPublishedAt` with an atomic update that repeats these
 conditions, and publishes only if the row changed.
 
@@ -206,13 +212,17 @@ turns the extra message into a no-op.
 
 #### Traces, logs and secrets
 
-- Playwright tracing on every attempt after login; keep `traces/{runId}/{orderNumber}.zip`
-  and a screenshot only for the last attempt of a job that fails.
+- Playwright tracing on every attempt after login; keep `traces/{runId}/{jobId}.zip`
+  and a screenshot only for a job that fails, from its last attempt. The file is not named after the
+  order, because order numbers come from the caller and could point outside the folder.
+- A job that runs out of time saves its trace before the browser context closes, because
+  closing discards it.
 - Structured logging with `RunId`, `JobId` and `OrderNumber` in the log scope.
 - Credentials for the portal come from configuration and environment variables, never
   from code.
 - The storage state file and the traces are treated as secrets and are git-ignored. Traces
-  do not contain the password, but can still contain session cookies and page data.
+  do not contain the password, but can still contain session cookies and page data, so only the
+  user can open the folder. Nothing deletes old traces.
 
 ### RabbitMQ topology
 

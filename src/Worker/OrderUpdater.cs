@@ -69,8 +69,7 @@ public sealed class OrderUpdater(PortalSession session)
         }
 
         await page.GetByLabel("Status").SelectOptionAsync(new SelectOptionValue { Label = target.ToString() });
-        await beforeSave();
-        await page.SubmitAsync(page.GetByRole(AriaRole.Button, new() { Name = "Save" }));
+        await page.SubmitAsync(page.GetByRole(AriaRole.Button, new() { Name = "Save" }), beforeSave);
         if (await page.WaitForAnyAsync("page-confirmation", "page-login") == "page-login")
         {
             return null;

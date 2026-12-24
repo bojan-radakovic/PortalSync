@@ -42,7 +42,7 @@ public sealed class RunTests(Infrastructure infrastructure)
     public async Task Same_job_delivered_twice_in_parallel_is_saved_once()
     {
         // The delay keeps the first delivery busy while the second one arrives.
-        await using var system = await TestSystem.StartAsync(infrastructure, portalDelayMs: 300);
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=300");
         var runId = await system.CreateRunAsync(new { orders = new[] { new { orderNumber = "ORD-0001", targetStatus = "Shipped" } } });
         var jobId = await system.QueryAsync(db => db.Jobs.Select(j => j.Id).SingleAsync());
         await system.PublishAsync(jobId);
@@ -104,7 +104,7 @@ public sealed class RunTests(Infrastructure infrastructure)
     [InlineData(1500)] // while a page is open
     public async Task Job_interrupted_by_a_worker_shutdown_is_finished_by_the_next_worker(int delayMs)
     {
-        await using var system = await TestSystem.StartAsync(infrastructure, portalDelayMs: 500);
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=500");
         await system.CreateRunAsync(new { orders = new[] { new { orderNumber = "ORD-0003", targetStatus = "New" } } });
         await system.StartWorkerAsync();
         await TestSystem.WaitAsync(

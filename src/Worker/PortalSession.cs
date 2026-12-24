@@ -97,10 +97,11 @@ public sealed class PortalSession(
             await page.GetByLabel("Email").FillAsync(portal.Value.Email);
             await page.GetByLabel("Password").FillAsync(portal.Value.Password);
         }
-        catch (Exception)
+        catch (Exception e)
         {
             ct.ThrowIfCancellationRequested();
-            throw new PortalException(ErrorType.SessionError, "The login form could not be filled in.");
+            var type = PortalErrors.Classify(e) == ErrorType.Transient ? ErrorType.Transient : ErrorType.SessionError;
+            throw new PortalException(type, "The login form could not be filled in.");
         }
     }
 
