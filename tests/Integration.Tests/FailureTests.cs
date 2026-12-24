@@ -20,7 +20,7 @@ public sealed class FailureTests(Infrastructure infrastructure)
     {
         await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=200");
         await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
-        await system.StartWorkerAsync("--Worker:JobTimeoutSeconds=12", "--Worker:ClaimSeconds=13");
+        await system.StartWorkerAsync();
         await TestSystem.WaitAsync(
             () => system.QueryAsync(db => db.Jobs.AnyAsync(j => j.SaveAttemptedAt != null)), "the save");
 
@@ -167,7 +167,7 @@ public sealed class FailureTests(Infrastructure infrastructure)
               WHEN (OLD."SaveAttemptedAt" IS NULL AND NEW."SaveAttemptedAt" IS NOT NULL) EXECUTE FUNCTION fail_once();
             """));
         await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
-        await system.StartWorkerAsync("--Worker:JobTimeoutSeconds=7", "--Worker:ClaimSeconds=8");
+        await system.StartWorkerAsync(); // a claim lasts 3 minutes, longer than this test waits
         await system.WaitForHandledAsync(1);
 
         Assert.Equal(JobStatus.Succeeded, await system.QueryAsync(db => db.Jobs.Select(j => j.Status).SingleAsync()));
@@ -188,6 +188,67 @@ public sealed class FailureTests(Infrastructure infrastructure)
         var job = await system.QueryAsync(db => db.Jobs.SingleAsync());
         Assert.Equal((JobStatus.Succeeded, 2), (job.Status, job.Attempts));
         Assert.Empty(system.TraceFiles()); // the first attempt left one, the second succeeded
+    }
+
+    [Fact]
+    public async Task Jobs_survive_a_crashed_playwright_driver()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        await system.StartWorkerAsync("--Worker:RetryDelaySeconds=0.1");
+        await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
+        await system.WaitForHandledAsync(1);
+
+        // Only the driver of this test run: other programs use node too.
+        var drivers = Process.GetProcessesByName("node").Concat(Process.GetProcessesByName("node-MainThread"))
+            .Where(p => p.MainModule?.FileName.StartsWith(AppContext.BaseDirectory) == true).ToList();
+        Assert.NotEmpty(drivers);
+        drivers.ForEach(driver => driver.Kill());
+
+        await system.CreateRunAsync(Order("ORD-0002", "Shipped"));
+        await system.WaitForHandledAsync(2);
+        Assert.Equal(2, await system.QueryAsync(db => db.Jobs.CountAsync(j => j.Status == JobStatus.Succeeded)));
+    }
+
+    [Theory]
+    [InlineData("search")]
+    [InlineData("edit")]
+    public async Task Page_that_is_slow_after_a_click_is_tried_again(string slowPage)
+    {
+        var stuck = false; // only the first request for the slow page
+        await using var portal = WebApplication.Create(["--urls=http://127.0.0.1:0"]);
+        portal.MapGet("/orders", async (string? number, CancellationToken ct) =>
+        {
+            if (number is not null && slowPage == "search" && !stuck)
+            {
+                stuck = true;
+                await Task.Delay(TimeSpan.FromSeconds(30), ct);
+            }
+
+            var order = number is null ? "" : $"""
+                <span data-testid="order-status">{(stuck ? "Shipped" : "New")}</span> <a href="/edit">Edit</a>
+                """;
+            return Results.Content($"""
+                <body data-testid="page-orders">
+                  <form><label>Order number <input name="number"></label><button>Search</button></form>{order}
+                </body>
+                """, "text/html");
+        });
+        portal.MapGet("/edit", async (CancellationToken ct) =>
+        {
+            stuck = true;
+            await Task.Delay(TimeSpan.FromSeconds(30), ct);
+        });
+        await portal.StartAsync();
+
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
+        await system.StartWorkerAsync(
+            $"--Portal:BaseUrl={portal.Urls.Single()}", "--Worker:PageTimeoutSeconds=2", "--Worker:RetryDelaySeconds=0.1");
+        await system.WaitForHandledAsync(1);
+
+        Assert.True(stuck);
+        var job = await system.QueryAsync(db => db.Jobs.SingleAsync());
+        Assert.Equal((JobStatus.Skipped, 2), (job.Status, job.Attempts));
     }
 
     [Fact]

@@ -16,9 +16,10 @@ public static class PortalErrors
     public static ErrorType Classify(Exception e) => e switch
     {
         PortalException known => known.Type,
-        // Playwright has no public types for these: the network failed, or the browser or its tab died.
+        // Playwright has no public types for these: the network failed, or the browser, its tab or its driver died.
         PlaywrightException p when p.Message.Contains("net::ERR_")
             || p.Message.Contains("has been closed")
+            || p.Message.Contains("Process exited")
             || p.Message.Contains("crashed") => ErrorType.Transient,
         _ => ErrorType.Unexpected
     };

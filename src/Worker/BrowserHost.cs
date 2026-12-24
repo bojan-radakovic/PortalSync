@@ -16,7 +16,10 @@ public sealed class BrowserHost : IAsyncDisposable
         {
             if (_browser is not { IsConnected: true })
             {
-                _playwright ??= await Playwright.CreateAsync();
+                // Start over with a new driver too: when that process dies, the old object never works again.
+                _playwright?.Dispose();
+                _playwright = null;
+                _playwright = await Playwright.CreateAsync();
                 _browser = await _playwright.Chromium.LaunchAsync();
             }
 

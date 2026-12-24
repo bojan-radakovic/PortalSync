@@ -57,7 +57,7 @@ public sealed class OrderUpdater(PortalSession session, ILogger<OrderUpdater> lo
         }
 
         await page.GetByLabel("Order number").FillAsync(orderNumber);
-        await page.GetByRole(AriaRole.Button, new() { Name = "Search" }).ClickAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Search" }).ClickThroughAsync();
         switch (await page.WaitForAnyAsync("order-status", "order-not-found", "page-login"))
         {
             case "page-login":
@@ -73,7 +73,7 @@ public sealed class OrderUpdater(PortalSession session, ILogger<OrderUpdater> lo
             return new UpdateResult(Changed: false, ConfirmationId: null);
         }
 
-        await page.GetByRole(AriaRole.Link, new() { Name = "Edit" }).ClickAsync();
+        await page.GetByRole(AriaRole.Link, new() { Name = "Edit" }).ClickThroughAsync();
         if (await page.WaitForAnyAsync("page-order-edit", "page-login") == "page-login")
         {
             return null;

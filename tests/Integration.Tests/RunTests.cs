@@ -130,12 +130,34 @@ public sealed class RunTests(Infrastructure infrastructure)
         var jobId = await system.QueryAsync(db => db.Jobs.Select(j => j.Id).SingleAsync());
 
         var claims = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ =>
-            system.QueryAsync(db => db.TryClaimJobAsync(jobId, TimeSpan.FromSeconds(1)))));
+            system.QueryAsync(db => db.TryClaimJobAsync(jobId, JobClaims.EndOfClaim(TimeSpan.FromSeconds(1))))));
         Assert.Single(claims, won => won);
 
         await Task.Delay(1500);
-        Assert.True(await system.QueryAsync(db => db.TryClaimJobAsync(jobId, TimeSpan.FromMinutes(1))), "An expired claim can be taken over.");
-        Assert.False(await system.QueryAsync(db => db.TryClaimJobAsync(jobId, TimeSpan.FromMinutes(1))));
+        Assert.True(await system.QueryAsync(db => db.TryClaimJobAsync(jobId, JobClaims.EndOfClaim(TimeSpan.FromMinutes(1)))), "An expired claim can be taken over.");
+        Assert.False(await system.QueryAsync(db => db.TryClaimJobAsync(jobId, JobClaims.EndOfClaim(TimeSpan.FromMinutes(1)))));
+    }
+
+    [Fact]
+    public async Task Only_the_owner_of_a_claim_can_release_it()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        await system.CreateRunAsync(new { count = 1 });
+        var jobId = await system.QueryAsync(db => db.Jobs.Select(j => j.Id).SingleAsync());
+        var until = JobClaims.EndOfClaim(TimeSpan.FromMinutes(1));
+        Assert.True(await system.QueryAsync(db => db.TryClaimJobAsync(jobId, until)));
+
+        await ReleaseAsync(until.AddSeconds(1));
+        Assert.Equal(JobStatus.InProgress, await system.QueryAsync(db => db.Jobs.Select(j => j.Status).SingleAsync()));
+
+        await ReleaseAsync(until);
+        Assert.Equal(JobStatus.Pending, await system.QueryAsync(db => db.Jobs.Select(j => j.Status).SingleAsync()));
+
+        Task ReleaseAsync(DateTimeOffset claim) => system.QueryAsync(async db =>
+        {
+            await db.ReleaseJobAsync(jobId, claim);
+            return true;
+        });
     }
 
     [Theory]

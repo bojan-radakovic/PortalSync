@@ -171,7 +171,7 @@ claim. A job that hits the limit fails as `Transient`.
 
 | Type | How it is recognised | What happens |
 | --- | --- | --- |
-| `Transient` | Network error, HTTP 5xx, a timeout before any page marker appears, or a crashed browser | Retry, then `Failed` |
+| `Transient` | Network error, HTTP 5xx, a timeout before any page marker appears, or a crashed browser or Playwright driver | Retry, then `Failed` |
 | `LayoutChanged` | Page returned 200 and the marker of the expected page is present, but an expected label or button is missing | No retry, counts toward the circuit breaker |
 | `OrderNotFound` | The orders page says the order does not exist | No retry |
 | `SessionError` | Login form appears again after a refresh, or the login is rejected | No retry |
@@ -183,8 +183,8 @@ claim. A job that hits the limit fails as `Transient`.
 - Retries use exponential backoff and jitter through a resilience pipeline: 3 attempts in
   total (`MaxRetryAttempts = 2`). Every retry starts again from step 3, never from the Save
   click, so an ambiguous save is checked before it is repeated.
-- A failed write to the database is not a failure of the job. The message is kept and handled
-  again (see step 2).
+- A failed write to the database is not a failure of the job. The worker gives up its claim as
+  soon as the database answers, keeps the message and handles it again (see step 2).
 - Every final failure marks the job `Failed` with its `ErrorType` and `LastError`, then
   rejects the message without requeue so it goes to the dead-letter queue.
 - Circuit breaker: each `LayoutChanged` atomically increases `ConsecutiveLayoutFailures` and

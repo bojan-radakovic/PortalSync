@@ -8,6 +8,7 @@ public sealed class PortalErrorsTests
     [Theory]
     [InlineData("Page.GotoAsync: net::ERR_CONNECTION_REFUSED at http://portal/", ErrorType.Transient)]
     [InlineData("Locator.FillAsync: Target page, context or browser has been closed", ErrorType.Transient)]
+    [InlineData("BrowserType.LaunchAsync: Process exited", ErrorType.Transient)]
     [InlineData("Page.GotoAsync: Page crashed", ErrorType.Transient)]
     [InlineData("Locator.ClickAsync: strict mode violation: locator resolved to 2 elements", ErrorType.Unexpected)]
     public void Playwright_errors_are_told_apart_by_message(string message, ErrorType expected) =>

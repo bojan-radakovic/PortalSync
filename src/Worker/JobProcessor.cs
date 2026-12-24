@@ -21,15 +21,63 @@ public sealed class JobProcessor(
     IServiceScopeFactory scopes, OrderUpdater updater, ResiliencePipelineProvider<string> pipelines,
     IOptions<WorkerOptions> options, ILogger<JobProcessor> logger)
 {
+    private static readonly TimeSpan ReleaseDelay = TimeSpan.FromSeconds(2);
+
     /// <param name="retried">
     /// The message was handled before without an answer, so the owner of the claim may be gone.
     /// </param>
     public async Task<MessageOutcome> ProcessAsync(Guid jobId, bool retried, CancellationToken stopping)
     {
+        var claimedUntil = JobClaims.EndOfClaim(TimeSpan.FromSeconds(options.Value.ClaimSeconds));
+        try
+        {
+            return await ClaimAndRunAsync(jobId, claimedUntil, retried, stopping);
+        }
+        catch (Exception e)
+        {
+            if (!stopping.IsCancellationRequested)
+            {
+                // Not a failure of the job: the database is down, for example.
+                logger.LogError(e, "Could not process job {JobId}, trying again", jobId);
+            }
+
+            await ReleaseAsync(jobId, claimedUntil, stopping);
+            return MessageOutcome.Wait;
+        }
+    }
+
+    /// <summary>Tries until the database answers. Otherwise this worker would wait for its own claim to run out.</summary>
+    private async Task ReleaseAsync(Guid jobId, DateTimeOffset claimedUntil, CancellationToken stopping)
+    {
+        while (true)
+        {
+            try
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                await scope.ServiceProvider.GetRequiredService<PortalSyncDbContext>()
+                    .ReleaseJobAsync(jobId, claimedUntil, CancellationToken.None);
+                return;
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning("Could not release job {JobId}: {Error}", jobId, e.Message);
+            }
+
+            await Task.Delay(ReleaseDelay, stopping).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (stopping.IsCancellationRequested || DateTimeOffset.UtcNow > claimedUntil)
+            {
+                return;
+            }
+        }
+    }
+
+    private async Task<MessageOutcome> ClaimAndRunAsync(
+        Guid jobId, DateTimeOffset claimedUntil, bool retried, CancellationToken stopping)
+    {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<PortalSyncDbContext>();
 
-        if (!await db.TryClaimJobAsync(jobId, TimeSpan.FromSeconds(options.Value.ClaimSeconds), stopping))
+        if (!await db.TryClaimJobAsync(jobId, claimedUntil, stopping))
         {
             if (retried && await db.Jobs.AnyAsync(
                 j => j.Id == jobId && (j.Status == JobStatus.Pending || j.Status == JobStatus.InProgress), stopping))

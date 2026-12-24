@@ -135,7 +135,7 @@ public sealed class PortalSession(
     {
         var browser = await browsers.GetAsync(ct);
         var context = await browser.NewContextAsync(new() { BaseURL = portal.Value.BaseUrl, StorageStatePath = statePath });
-        context.SetDefaultTimeout(15_000);
+        context.SetDefaultTimeout(worker.Value.PageTimeoutSeconds * 1000);
         return context;
     }
 }

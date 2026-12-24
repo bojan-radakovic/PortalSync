@@ -12,6 +12,10 @@ public sealed class WorkerOptions
     [Range(1, 3600)]
     public int JobTimeoutSeconds { get; init; } = 120;
 
+    /// <summary>For one page or control to appear.</summary>
+    [Range(1, 300)]
+    public int PageTimeoutSeconds { get; init; } = 15;
+
     /// <summary>Wait before the first retry. It grows with every retry.</summary>
     [Range(0.0, 60.0)]
     public double RetryDelaySeconds { get; init; } = 1;

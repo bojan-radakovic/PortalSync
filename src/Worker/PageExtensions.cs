@@ -20,6 +20,18 @@ internal static class PageExtensions
     public static async Task OpenAsync(this IPage page, string url) =>
         ThrowOnServerError(await InTimeAsync(() => page.GotoAsync(url), $"The portal did not answer in time: {url}"));
 
+    /// <summary>Clicks a link or button that opens another page. Playwright waits for that page to start loading.</summary>
+    public static async Task ClickThroughAsync(this ILocator link)
+    {
+        // Wait on its own: a missing link means a changed page, not a slow answer.
+        await link.WaitForAsync();
+        await InTimeAsync(async () =>
+        {
+            await link.ClickAsync();
+            return true;
+        }, "The portal did not open the next page in time.");
+    }
+
     /// <summary>Clicks a button that posts a form, and checks the status of the response.</summary>
     /// <param name="beforeClick">Runs when the button is there, right before the click.</param>
     public static async Task SubmitAsync(this IPage page, ILocator button, Func<Task>? beforeClick = null)
