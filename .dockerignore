@@ -3,3 +3,4 @@
 .git/
 .env
 traces/
+test-output/
