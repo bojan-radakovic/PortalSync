@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -33,18 +34,20 @@ public sealed class TestSystem : IAsyncDisposable
     private readonly WebApplication _api;
     private IHost? _worker;
 
-    private TestSystem(string postgres, string rabbitMq, int portalDelayMs, string apiRabbitMq)
+    private TestSystem(string postgres, string rabbitMq, string apiRabbitMq, string[] portalSettings)
     {
         _postgres = postgres;
         _rabbitMq = rabbitMq;
         _portal = PortalApp.Build([
             "--urls=http://127.0.0.1:0", $"--Portal:Email={Email}", $"--Portal:Password={Password}",
-            "--Portal:SessionMinutes=10", $"--Chaos:DelayMs={portalDelayMs}"]);
+            "--Portal:SessionMinutes=10", .. portalSettings]);
         _api = ApiApp.Build([
             "--urls=http://127.0.0.1:0", .. ConnectionStrings, $"--ConnectionStrings:RabbitMq={apiRabbitMq}"]);
     }
 
     public string StorageStatePath { get; } = Path.Combine(Path.GetTempPath(), $"portalsync-{Guid.NewGuid():N}.json");
+
+    public string TracesPath { get; } = Path.Combine(Path.GetTempPath(), $"portalsync-traces-{Guid.NewGuid():N}");
 
     public HttpClient Api { get; } = new();
 
@@ -52,19 +55,25 @@ public sealed class TestSystem : IAsyncDisposable
 
     public JobConsumer Consumer => _worker!.Services.GetRequiredService<JobConsumer>();
 
+    public BrowserHost Browsers => _worker!.Services.GetRequiredService<BrowserHost>();
+
     public PortalSession Session => _worker!.Services.GetRequiredService<PortalSession>();
 
     private string[] ConnectionStrings =>
         [$"--ConnectionStrings:Postgres={_postgres}", $"--ConnectionStrings:RabbitMq={_rabbitMq}"];
 
+    /// <param name="portalSettings">Later settings win, so these can replace the usual ones.</param>
+    public static Task<TestSystem> StartAsync(Infrastructure infrastructure, params string[] portalSettings) =>
+        StartAsync(infrastructure, infrastructure.RabbitMq, portalSettings);
+
     public static async Task<TestSystem> StartAsync(
-        Infrastructure infrastructure, int portalDelayMs = 0, string? apiRabbitMq = null)
+        Infrastructure infrastructure, string apiRabbitMq, string[] portalSettings)
     {
         var postgres = new NpgsqlConnectionStringBuilder(infrastructure.Postgres)
         {
             Database = $"test_{Guid.NewGuid():N}"
         };
-        var system = new TestSystem(postgres.ConnectionString, infrastructure.RabbitMq, portalDelayMs, apiRabbitMq ?? infrastructure.RabbitMq);
+        var system = new TestSystem(postgres.ConnectionString, infrastructure.RabbitMq, apiRabbitMq, portalSettings);
 
         await system.WithChannelAsync(async channel =>
         {
@@ -81,7 +90,8 @@ public sealed class TestSystem : IAsyncDisposable
     /// <summary>Later settings win, so <paramref name="settings"/> can replace the usual ones.</summary>
     public IHost BuildWorker(params string[] settings) => WorkerApp.Build([
         .. ConnectionStrings, $"--Portal:BaseUrl={_portal.Urls.Single()}", $"--Portal:Email={Email}",
-        $"--Portal:Password={Password}", $"--Worker:StorageStatePath={StorageStatePath}", .. settings]);
+        $"--Portal:Password={Password}", $"--Worker:StorageStatePath={StorageStatePath}",
+        $"--Worker:TracesPath={TracesPath}", .. settings]);
 
     public async Task StartWorkerAsync(params string[] settings)
     {
@@ -106,6 +116,18 @@ public sealed class TestSystem : IAsyncDisposable
         return (await response.Content.ReadFromJsonAsync<RunCreated>(Json))!.Id;
     }
 
+    public async Task<HttpStatusCode> RetryAsync(Guid jobId)
+    {
+        using var response = await Api.PostAsync($"/jobs/{jobId}/retry", null);
+        return response.StatusCode;
+    }
+
+    public async Task SetChaosAsync(object settings)
+    {
+        using var response = await Api.PostAsJsonAsync($"{_portal.Urls.Single()}/chaos", settings);
+        response.EnsureSuccessStatusCode();
+    }
+
     public async Task<RunDetails> GetRunAsync(Guid id) => (await Api.GetFromJsonAsync<RunDetails>($"/runs/{id}", Json))!;
 
     public Task PublishAsync(params Guid[] jobIds) =>
@@ -117,6 +139,10 @@ public sealed class TestSystem : IAsyncDisposable
             new DbContextOptionsBuilder<PortalSyncDbContext>().UseNpgsql(_postgres).Options);
         return await query(db);
     }
+
+    public IReadOnlyList<string> TraceFiles() => Directory.Exists(TracesPath)
+        ? Directory.GetFiles(TracesPath, "*", SearchOption.AllDirectories)
+        : [];
 
     public Task<uint> CountDeadLettersAsync() =>
         WithChannelAsync(channel => channel.MessageCountAsync(JobTopology.DeadLetterQueue));
@@ -158,5 +184,9 @@ public sealed class TestSystem : IAsyncDisposable
         await QueryAsync(db => db.Database.EnsureDeletedAsync());
         Api.Dispose();
         File.Delete(StorageStatePath);
+        if (Directory.Exists(TracesPath))
+        {
+            Directory.Delete(TracesPath, recursive: true);
+        }
     }
 }

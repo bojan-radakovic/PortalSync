@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Json;
 using Data;
@@ -17,9 +18,9 @@ public sealed class FailureTests(Infrastructure infrastructure)
     [Fact]
     public async Task Job_is_finished_after_a_short_database_outage()
     {
-        await using var system = await TestSystem.StartAsync(infrastructure, portalDelayMs: 200);
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=200");
         await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
-        await system.StartWorkerAsync("--Worker:JobTimeoutSeconds=12", "--Worker:ClaimSeconds=13");
+        await system.StartWorkerAsync();
         await TestSystem.WaitAsync(
             () => system.QueryAsync(db => db.Jobs.AnyAsync(j => j.SaveAttemptedAt != null)), "the save");
 
@@ -54,7 +55,7 @@ public sealed class FailureTests(Infrastructure infrastructure)
     [Fact]
     public async Task Jobs_are_saved_once_when_the_broker_connection_is_cut()
     {
-        await using var system = await TestSystem.StartAsync(infrastructure, portalDelayMs: 300);
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=300");
         await using var broker = new BrokerProxy(infrastructure.RabbitMq);
         var runId = await system.CreateRunAsync(new
         {
@@ -75,7 +76,7 @@ public sealed class FailureTests(Infrastructure infrastructure)
     public async Task Blocked_broker_does_not_block_the_api()
     {
         await using var broker = new BrokerProxy(infrastructure.RabbitMq);
-        await using var system = await TestSystem.StartAsync(infrastructure, apiRabbitMq: broker.Uri);
+        await using var system = await TestSystem.StartAsync(infrastructure, broker.Uri, []);
         await system.CreateRunAsync(new { count = 1 });
 
         broker.Block();
@@ -151,6 +152,150 @@ public sealed class FailureTests(Infrastructure infrastructure)
         // The worker logs the whole exception.
         var error = await Assert.ThrowsAsync<PortalException>(() => system.Session.RefreshAsync(0, CancellationToken.None));
         Assert.DoesNotContain(TestSystem.Password, error.ToString());
+    }
+
+    [Fact]
+    public async Task Database_error_right_before_the_save_does_not_fail_the_job()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        // Only the first try to store SaveAttemptedAt fails. A sequence keeps counting after a rollback.
+        await system.QueryAsync(db => db.Database.ExecuteSqlRawAsync("""
+            CREATE SEQUENCE tries;
+            CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS
+              $$ BEGIN IF nextval('tries') = 1 THEN RAISE 'database trouble'; END IF; RETURN NEW; END $$;
+            CREATE TRIGGER fail_once BEFORE UPDATE ON "Jobs" FOR EACH ROW
+              WHEN (OLD."SaveAttemptedAt" IS NULL AND NEW."SaveAttemptedAt" IS NOT NULL) EXECUTE FUNCTION fail_once();
+            """));
+        await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
+        await system.StartWorkerAsync(); // a claim lasts 3 minutes, longer than this test waits
+        await system.WaitForHandledAsync(1);
+
+        Assert.Equal(JobStatus.Succeeded, await system.QueryAsync(db => db.Jobs.Select(j => j.Status).SingleAsync()));
+        Assert.Equal(1, system.PortalOrders.StoredSaves()["ORD-0001"]);
+    }
+
+    [Fact]
+    public async Task Job_survives_a_crashed_browser()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=300");
+        await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
+        await system.StartWorkerAsync("--Worker:RetryDelaySeconds=0.1");
+        await TestSystem.WaitAsync(() => Task.FromResult(system.Session.Logins == 1), "the login");
+
+        await (await system.Browsers.GetAsync(CancellationToken.None)).CloseAsync();
+        await system.WaitForHandledAsync(1);
+
+        var job = await system.QueryAsync(db => db.Jobs.SingleAsync());
+        Assert.Equal((JobStatus.Succeeded, 2), (job.Status, job.Attempts));
+        Assert.Empty(system.TraceFiles()); // the first attempt left one, the second succeeded
+    }
+
+    [Fact]
+    public async Task Jobs_survive_a_crashed_playwright_driver()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        await system.StartWorkerAsync("--Worker:RetryDelaySeconds=0.1");
+        await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
+        await system.WaitForHandledAsync(1);
+
+        // Only the driver of this test run: other programs use node too.
+        var drivers = Process.GetProcessesByName("node").Concat(Process.GetProcessesByName("node-MainThread"))
+            .Where(p => p.MainModule?.FileName.StartsWith(AppContext.BaseDirectory) == true).ToList();
+        Assert.NotEmpty(drivers);
+        drivers.ForEach(driver => driver.Kill());
+
+        await system.CreateRunAsync(Order("ORD-0002", "Shipped"));
+        await system.WaitForHandledAsync(2);
+        Assert.Equal(2, await system.QueryAsync(db => db.Jobs.CountAsync(j => j.Status == JobStatus.Succeeded)));
+    }
+
+    [Theory]
+    [InlineData("search")]
+    [InlineData("edit")]
+    public async Task Page_that_is_slow_after_a_click_is_tried_again(string slowPage)
+    {
+        var stuck = false; // only the first request for the slow page
+        await using var portal = WebApplication.Create(["--urls=http://127.0.0.1:0"]);
+        portal.MapGet("/orders", async (string? number, CancellationToken ct) =>
+        {
+            if (number is not null && slowPage == "search" && !stuck)
+            {
+                stuck = true;
+                await Task.Delay(TimeSpan.FromSeconds(30), ct);
+            }
+
+            var order = number is null ? "" : $"""
+                <span data-testid="order-status">{(stuck ? "Shipped" : "New")}</span> <a href="/edit">Edit</a>
+                """;
+            return Results.Content($"""
+                <body data-testid="page-orders">
+                  <form><label>Order number <input name="number"></label><button>Search</button></form>{order}
+                </body>
+                """, "text/html");
+        });
+        portal.MapGet("/edit", async (CancellationToken ct) =>
+        {
+            stuck = true;
+            await Task.Delay(TimeSpan.FromSeconds(30), ct);
+        });
+        await portal.StartAsync();
+
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
+        await system.StartWorkerAsync(
+            $"--Portal:BaseUrl={portal.Urls.Single()}", "--Worker:PageTimeoutSeconds=2", "--Worker:RetryDelaySeconds=0.1");
+        await system.WaitForHandledAsync(1);
+
+        Assert.True(stuck);
+        var job = await system.QueryAsync(db => db.Jobs.SingleAsync());
+        Assert.Equal((JobStatus.Skipped, 2), (job.Status, job.Attempts));
+    }
+
+    [Fact]
+    public async Task Job_that_runs_out_of_time_leaves_a_private_trace()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        await system.StartWorkerAsync("--Worker:JobTimeoutSeconds=5");
+        // Log in first. Otherwise the trace saved before the login would hide a missing one.
+        await system.CreateRunAsync(Order("ORD-0002", "New"));
+        await system.WaitForHandledAsync(1);
+        Assert.Equal(1, system.Session.Logins);
+
+        await system.SetChaosAsync(new { delayMs = 3000 });
+        var runId = await system.CreateRunAsync(Order("../../ORD-0001", "Shipped"));
+        await system.WaitForHandledAsync(2);
+
+        var failed = Assert.Single((await system.GetRunAsync(runId)).FailedJobs);
+        Assert.Equal((ErrorType.Transient, "The job took too long."), (failed.ErrorType, failed.LastError));
+        Assert.Equal(Path.Combine(system.TracesPath, $"{runId}", $"{failed.Id}.zip"), failed.TracePath);
+        using var trace = await ZipFile.OpenReadAsync(failed.TracePath!); // a complete file
+        Assert.Contains(trace.Entries, entry => entry.Name.EndsWith(".trace"));
+        Assert.True(File.Exists(Path.ChangeExtension(failed.TracePath, ".png")));
+        if (!OperatingSystem.IsWindows())
+        {
+            var user = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            Assert.Equal(user, File.GetUnixFileMode(system.TracesPath));
+            Assert.Equal(user, File.GetUnixFileMode(Path.GetDirectoryName(failed.TracePath)!));
+        }
+    }
+
+    [Fact]
+    public async Task Failure_before_recording_starts_does_not_show_an_older_trace()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        var runId = await system.CreateRunAsync(Order("ORD-9999", "Shipped"));
+        await system.StartWorkerAsync();
+        await system.WaitForHandledAsync(1);
+        var failed = Assert.Single((await system.GetRunAsync(runId)).FailedJobs);
+        Assert.NotNull(failed.TracePath);
+
+        await system.Browsers.DisposeAsync(); // no browser, so nothing to record
+        Assert.Equal(HttpStatusCode.Accepted, await system.RetryAsync(failed.Id));
+        await system.WaitForHandledAsync(2);
+
+        failed = Assert.Single((await system.GetRunAsync(runId)).FailedJobs);
+        Assert.Equal(ErrorType.Unexpected, failed.ErrorType);
+        Assert.Null(failed.TracePath);
     }
 
     private static object Order(string orderNumber, string targetStatus) =>

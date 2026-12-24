@@ -152,22 +152,13 @@ public sealed class JobConsumer(
         // Try again here and not through the queue: the broker limits how often a message can return.
         for (var retried = message.Redelivered; ; retried = true)
         {
-            try
+            var outcome = await processor.ProcessAsync(jobId, retried, stopping);
+            if (outcome != MessageOutcome.Wait)
             {
-                var outcome = await processor.ProcessAsync(jobId, retried, stopping);
-                if (outcome != MessageOutcome.Wait)
-                {
-                    return outcome;
-                }
-
-                logger.LogInformation("Job {JobId} is unfinished and still claimed, waiting", jobId);
-            }
-            catch (Exception e)
-            {
-                // Not a job failure: the database is down, for example.
-                logger.LogError(e, "Could not process job {JobId}, trying again", jobId);
+                return outcome;
             }
 
+            logger.LogInformation("Job {JobId} is unfinished, trying again soon", jobId);
             await Task.Delay(RetryDelay, stopping).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             if (stopping.IsCancellationRequested)
             {

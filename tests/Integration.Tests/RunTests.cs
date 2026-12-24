@@ -42,7 +42,7 @@ public sealed class RunTests(Infrastructure infrastructure)
     public async Task Same_job_delivered_twice_in_parallel_is_saved_once()
     {
         // The delay keeps the first delivery busy while the second one arrives.
-        await using var system = await TestSystem.StartAsync(infrastructure, portalDelayMs: 300);
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=300");
         var runId = await system.CreateRunAsync(new { orders = new[] { new { orderNumber = "ORD-0001", targetStatus = "Shipped" } } });
         var jobId = await system.QueryAsync(db => db.Jobs.Select(j => j.Id).SingleAsync());
         await system.PublishAsync(jobId);
@@ -104,7 +104,7 @@ public sealed class RunTests(Infrastructure infrastructure)
     [InlineData(1500)] // while a page is open
     public async Task Job_interrupted_by_a_worker_shutdown_is_finished_by_the_next_worker(int delayMs)
     {
-        await using var system = await TestSystem.StartAsync(infrastructure, portalDelayMs: 500);
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=500");
         await system.CreateRunAsync(new { orders = new[] { new { orderNumber = "ORD-0003", targetStatus = "New" } } });
         await system.StartWorkerAsync();
         await TestSystem.WaitAsync(
@@ -114,6 +114,7 @@ public sealed class RunTests(Infrastructure infrastructure)
         // Docker kills a container after 10 seconds, which would leave the job InProgress.
         await system.StopWorkerAsync().WaitAsync(TimeSpan.FromSeconds(8));
         Assert.Equal(JobStatus.Pending, await system.QueryAsync(db => db.Jobs.Select(j => j.Status).SingleAsync()));
+        Assert.Empty(system.TraceFiles());
 
         await system.StartWorkerAsync();
         await system.WaitForHandledAsync(1);
@@ -129,12 +130,34 @@ public sealed class RunTests(Infrastructure infrastructure)
         var jobId = await system.QueryAsync(db => db.Jobs.Select(j => j.Id).SingleAsync());
 
         var claims = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ =>
-            system.QueryAsync(db => db.TryClaimJobAsync(jobId, TimeSpan.FromSeconds(1)))));
+            system.QueryAsync(db => db.TryClaimJobAsync(jobId, JobClaims.EndOfClaim(TimeSpan.FromSeconds(1))))));
         Assert.Single(claims, won => won);
 
         await Task.Delay(1500);
-        Assert.True(await system.QueryAsync(db => db.TryClaimJobAsync(jobId, TimeSpan.FromMinutes(1))), "An expired claim can be taken over.");
-        Assert.False(await system.QueryAsync(db => db.TryClaimJobAsync(jobId, TimeSpan.FromMinutes(1))));
+        Assert.True(await system.QueryAsync(db => db.TryClaimJobAsync(jobId, JobClaims.EndOfClaim(TimeSpan.FromMinutes(1)))), "An expired claim can be taken over.");
+        Assert.False(await system.QueryAsync(db => db.TryClaimJobAsync(jobId, JobClaims.EndOfClaim(TimeSpan.FromMinutes(1)))));
+    }
+
+    [Fact]
+    public async Task Only_the_owner_of_a_claim_can_release_it()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        await system.CreateRunAsync(new { count = 1 });
+        var jobId = await system.QueryAsync(db => db.Jobs.Select(j => j.Id).SingleAsync());
+        var until = JobClaims.EndOfClaim(TimeSpan.FromMinutes(1));
+        Assert.True(await system.QueryAsync(db => db.TryClaimJobAsync(jobId, until)));
+
+        await ReleaseAsync(until.AddSeconds(1));
+        Assert.Equal(JobStatus.InProgress, await system.QueryAsync(db => db.Jobs.Select(j => j.Status).SingleAsync()));
+
+        await ReleaseAsync(until);
+        Assert.Equal(JobStatus.Pending, await system.QueryAsync(db => db.Jobs.Select(j => j.Status).SingleAsync()));
+
+        Task ReleaseAsync(DateTimeOffset claim) => system.QueryAsync(async db =>
+        {
+            await db.ReleaseJobAsync(jobId, claim);
+            return true;
+        });
     }
 
     [Theory]

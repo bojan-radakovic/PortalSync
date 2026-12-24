@@ -36,6 +36,7 @@ public static class ApiApp
         app.UseSwaggerUI(o => o.SwaggerEndpoint("/openapi/v1.json", "PortalSync"));
         app.MapGet("/health", () => Results.Ok()).ExcludeFromDescription();
         app.MapRuns();
+        app.MapJobs();
 
         return app;
     }

@@ -7,23 +7,34 @@ namespace Worker;
 public sealed record UpdateResult(bool Changed, string? ConfirmationId);
 
 /// <summary>Changes the status of one order by driving the portal in a browser.</summary>
-public sealed class OrderUpdater(PortalSession session)
+public sealed class OrderUpdater(PortalSession session, ILogger<OrderUpdater> logger)
 {
+    /// <param name="tracePath">Gets the trace of this attempt, unless it succeeds.</param>
     /// <param name="beforeSave">Runs right before Save is clicked.</param>
     public async Task<UpdateResult> UpdateAsync(
-        string orderNumber, OrderStatus target, Func<Task> beforeSave, CancellationToken ct)
+        string orderNumber, OrderStatus target, string tracePath, Func<Task> beforeSave, CancellationToken ct)
     {
         for (var refreshed = false; ; refreshed = true)
         {
             var (context, sessionId) = await session.OpenContextAsync(ct);
             await using (context)
             {
-                await using var cancellation = context.CloseOn(ct);
-                var page = await context.NewPageAsync(ct);
-                if (await TryUpdateAsync(page, orderNumber, target, beforeSave) is { } result)
+                await using var trace = await AttemptTrace.StartAsync(context, tracePath, logger, ct);
+                try
                 {
-                    return result;
+                    var page = await context.NewPageAsync(ct);
+                    if (await TryUpdateAsync(page, orderNumber, target, beforeSave) is { } result)
+                    {
+                        return result;
+                    }
                 }
+                catch
+                {
+                    await trace.SaveAsync();
+                    throw;
+                }
+
+                await trace.SaveAsync(); // the login that follows is never recorded, so keep what led to it
             }
 
             if (refreshed)
@@ -46,7 +57,7 @@ public sealed class OrderUpdater(PortalSession session)
         }
 
         await page.GetByLabel("Order number").FillAsync(orderNumber);
-        await page.GetByRole(AriaRole.Button, new() { Name = "Search" }).ClickAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Search" }).ClickThroughAsync();
         switch (await page.WaitForAnyAsync("order-status", "order-not-found", "page-login"))
         {
             case "page-login":
@@ -62,15 +73,14 @@ public sealed class OrderUpdater(PortalSession session)
             return new UpdateResult(Changed: false, ConfirmationId: null);
         }
 
-        await page.GetByRole(AriaRole.Link, new() { Name = "Edit" }).ClickAsync();
+        await page.GetByRole(AriaRole.Link, new() { Name = "Edit" }).ClickThroughAsync();
         if (await page.WaitForAnyAsync("page-order-edit", "page-login") == "page-login")
         {
             return null;
         }
 
         await page.GetByLabel("Status").SelectOptionAsync(new SelectOptionValue { Label = target.ToString() });
-        await beforeSave();
-        await page.SubmitAsync(page.GetByRole(AriaRole.Button, new() { Name = "Save" }));
+        await page.SubmitAsync(page.GetByRole(AriaRole.Button, new() { Name = "Save" }), beforeSave);
         if (await page.WaitForAnyAsync("page-confirmation", "page-login") == "page-login")
         {
             return null;

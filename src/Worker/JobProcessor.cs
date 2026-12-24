@@ -1,6 +1,7 @@
 using Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Polly.Registry;
 
 namespace Worker;
 
@@ -17,17 +18,66 @@ public enum MessageOutcome
 
 /// <summary>Runs one job from claim to stored result.</summary>
 public sealed class JobProcessor(
-    IServiceScopeFactory scopes, OrderUpdater updater, IOptions<WorkerOptions> options, ILogger<JobProcessor> logger)
+    IServiceScopeFactory scopes, OrderUpdater updater, ResiliencePipelineProvider<string> pipelines,
+    IOptions<WorkerOptions> options, ILogger<JobProcessor> logger)
 {
+    private static readonly TimeSpan ReleaseDelay = TimeSpan.FromSeconds(2);
+
     /// <param name="retried">
     /// The message was handled before without an answer, so the owner of the claim may be gone.
     /// </param>
     public async Task<MessageOutcome> ProcessAsync(Guid jobId, bool retried, CancellationToken stopping)
     {
+        var claimedUntil = JobClaims.EndOfClaim(TimeSpan.FromSeconds(options.Value.ClaimSeconds));
+        try
+        {
+            return await ClaimAndRunAsync(jobId, claimedUntil, retried, stopping);
+        }
+        catch (Exception e)
+        {
+            if (!stopping.IsCancellationRequested)
+            {
+                // Not a failure of the job: the database is down, for example.
+                logger.LogError(e, "Could not process job {JobId}, trying again", jobId);
+            }
+
+            await ReleaseAsync(jobId, claimedUntil, stopping);
+            return MessageOutcome.Wait;
+        }
+    }
+
+    /// <summary>Tries until the database answers. Otherwise this worker would wait for its own claim to run out.</summary>
+    private async Task ReleaseAsync(Guid jobId, DateTimeOffset claimedUntil, CancellationToken stopping)
+    {
+        while (true)
+        {
+            try
+            {
+                await using var scope = scopes.CreateAsyncScope();
+                await scope.ServiceProvider.GetRequiredService<PortalSyncDbContext>()
+                    .ReleaseJobAsync(jobId, claimedUntil, CancellationToken.None);
+                return;
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning("Could not release job {JobId}: {Error}", jobId, e.Message);
+            }
+
+            await Task.Delay(ReleaseDelay, stopping).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (stopping.IsCancellationRequested || DateTimeOffset.UtcNow > claimedUntil)
+            {
+                return;
+            }
+        }
+    }
+
+    private async Task<MessageOutcome> ClaimAndRunAsync(
+        Guid jobId, DateTimeOffset claimedUntil, bool retried, CancellationToken stopping)
+    {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<PortalSyncDbContext>();
 
-        if (!await db.TryClaimJobAsync(jobId, TimeSpan.FromSeconds(options.Value.ClaimSeconds), stopping))
+        if (!await db.TryClaimJobAsync(jobId, claimedUntil, stopping))
         {
             if (retried && await db.Jobs.AnyAsync(
                 j => j.Id == jobId && (j.Status == JobStatus.Pending || j.Status == JobStatus.InProgress), stopping))
@@ -66,11 +116,20 @@ public sealed class JobProcessor(
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping);
         timeout.CancelAfter(TimeSpan.FromSeconds(options.Value.JobTimeoutSeconds));
 
+        var databaseFailed = false;
+        // Not named after the order: that text comes from the caller and could point outside the folder.
+        var tracePath = Path.Combine(options.Value.TracesPath, job.RunId.ToString(), $"{job.Id}.zip");
+
         try
         {
-            job.Attempts++;
-            var result = await updater.UpdateAsync(job.OrderNumber, job.TargetStatus, MarkSaveAttempt, timeout.Token);
+            var result = await pipelines.GetPipeline(PortalErrors.RetryPipeline).ExecuteAsync(async ct =>
+            {
+                job.Attempts++;
+                AttemptTrace.Delete(tracePath, logger); // of an earlier attempt
+                return await updater.UpdateAsync(job.OrderNumber, job.TargetStatus, tracePath, MarkSaveAttempt, ct);
+            }, timeout.Token);
 
+            AttemptTrace.Delete(tracePath, logger); // of the page that asked for a login
             job.ConfirmationId = result.ConfirmationId;
             // Already at the target after a save of ours: that save worked, only its answer was lost.
             var succeeded = result.Changed || job.SaveAttemptedAt is not null;
@@ -81,18 +140,17 @@ public sealed class JobProcessor(
         catch (Exception) when (stopping.IsCancellationRequested)
         {
             logger.LogInformation("The worker is stopping, job returned to the queue");
+            AttemptTrace.Delete(tracePath, logger);
             job.Status = JobStatus.Pending;
             return MessageOutcome.Requeue;
         }
-        catch (Exception e)
+        catch (Exception e) when (!databaseFailed) // that is not a failure of the job, so the message is tried again
         {
             job.Status = JobStatus.Failed;
-            (job.ErrorType, job.LastError) = e switch
-            {
-                PortalException known => (known.Type, known.Message),
-                _ when timeout.IsCancellationRequested => (ErrorType.Transient, "The job took too long."),
-                _ => (ErrorType.Unexpected, e.Message)
-            };
+            job.TracePath = File.Exists(tracePath) ? tracePath : null;
+            (job.ErrorType, job.LastError) = timeout.IsCancellationRequested && e is not PortalException
+                ? (ErrorType.Transient, "The job took too long.")
+                : (PortalErrors.Classify(e), e.Message);
             logger.LogError(e, "Job failed as {ErrorType}", job.ErrorType);
             return MessageOutcome.DeadLetter;
         }
@@ -100,7 +158,15 @@ public sealed class JobProcessor(
         async Task MarkSaveAttempt()
         {
             job.SaveAttemptedAt = DateTimeOffset.UtcNow;
-            await db.SaveChangesAsync(timeout.Token);
+            try
+            {
+                await db.SaveChangesAsync(timeout.Token);
+            }
+            catch (Exception) when (!timeout.IsCancellationRequested)
+            {
+                databaseFailed = true;
+                throw;
+            }
         }
     }
 }
