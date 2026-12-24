@@ -56,7 +56,7 @@ public sealed class OrderUpdater(PortalSession session, ILogger<OrderUpdater> lo
             return null;
         }
 
-        await (await page.FieldAsync("Order number")).FillAsync(orderNumber);
+        await page.FillFieldAsync("Order number", orderNumber);
         await (await page.ButtonAsync("Search")).ClickThroughAsync();
         switch (await page.WaitForAnyAsync("order-status", "order-not-found", "page-login"))
         {
@@ -78,7 +78,7 @@ public sealed class OrderUpdater(PortalSession session, ILogger<OrderUpdater> lo
             return null;
         }
 
-        await (await page.FieldAsync("Status")).SelectOptionAsync(new SelectOptionValue { Label = target.ToString() });
+        await page.SelectOptionInFieldAsync("Status", target.ToString());
         var save = await page.ButtonAsync("Save");
         await beforeSave();
         await page.SubmitAsync(save);

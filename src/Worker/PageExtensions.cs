@@ -27,17 +27,35 @@ internal static class PageExtensions
         return true;
     }, "The portal did not open the next page in time.");
 
-    public static Task<ILocator> FieldAsync(this IPage page, string label) =>
-        ExpectAsync(page.GetByLabel(label), $"field \"{label}\"");
+    public static Task FillFieldAsync(this IPage page, string label, string text) =>
+        UseAsync($"field \"{label}\"", () => Field(page, label).FillAsync(text));
+
+    public static Task SelectOptionInFieldAsync(this IPage page, string label, string option) =>
+        UseAsync($"option \"{option}\" of field \"{label}\"",
+            () => Field(page, label).SelectOptionAsync(new SelectOptionValue { Label = option }));
 
     public static Task<ILocator> ButtonAsync(this IPage page, string name) =>
-        ExpectAsync(page.GetByRole(AriaRole.Button, new() { Name = name }), $"button \"{name}\"");
+        ClickableAsync(page.GetByRole(AriaRole.Button, new() { Name = name, Exact = true }), $"button \"{name}\"");
 
     public static Task<ILocator> LinkAsync(this IPage page, string name) =>
-        ExpectAsync(page.GetByRole(AriaRole.Link, new() { Name = name }), $"link \"{name}\"");
+        ClickableAsync(page.GetByRole(AriaRole.Link, new() { Name = name, Exact = true }), $"link \"{name}\"");
 
-    public static async Task<string> TextAsync(this IPage page, string testId) =>
-        (await (await ExpectAsync(page.GetByTestId(testId), $"text \"{testId}\"")).InnerTextAsync()).Trim();
+    public static async Task<string> TextAsync(this IPage page, string testId)
+    {
+        var text = "";
+        await UseAsync($"text \"{testId}\"", async () => text = await page.GetByTestId(testId).InnerTextAsync());
+        return text.Trim();
+    }
+
+    // Exact, or a new field such as "Status note" would match "Status" too.
+    private static ILocator Field(IPage page, string label) => page.GetByLabel(label, new() { Exact = true });
+
+    /// <summary>Checks everything a click needs without clicking, so a slow answer to the real click is told apart.</summary>
+    private static async Task<ILocator> ClickableAsync(ILocator control, string description)
+    {
+        await UseAsync(description, () => control.ClickAsync(new() { Trial = true }));
+        return control;
+    }
 
     /// <summary>Clicks a button that posts a form, and checks the status of the response.</summary>
     public static async Task SubmitAsync(this IPage page, ILocator button) =>
@@ -64,17 +82,20 @@ internal static class PageExtensions
         return marker ?? "";
     }
 
-    /// <summary>Use this only after the marker of the page was found. A missing control then means a changed page.</summary>
-    private static async Task<ILocator> ExpectAsync(ILocator control, string description)
+    /// <summary>
+    /// Use this only after <see cref="WaitForAnyAsync"/>. The whole page is there then, so a control that is
+    /// missing, disabled, there twice or of another kind means a changed page. The original error is left
+    /// out, because it can quote the typed text.
+    /// </summary>
+    private static async Task UseAsync(string description, Func<Task> action)
     {
         try
         {
-            await control.WaitForAsync();
-            return control;
+            await action();
         }
-        catch (TimeoutException)
+        catch (Exception e) when (e is TimeoutException or PlaywrightException && PortalErrors.Classify(e) == ErrorType.Unexpected)
         {
-            throw new PortalException(ErrorType.LayoutChanged, $"The page was found, but its {description} is missing.");
+            throw new PortalException(ErrorType.LayoutChanged, $"The page was found, but its {description} cannot be used.");
         }
     }
 

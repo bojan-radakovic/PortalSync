@@ -148,7 +148,7 @@ public sealed class FailureTests(Infrastructure infrastructure)
         await system.WaitForHandledAsync(1);
 
         Assert.DoesNotContain(TestSystem.Password, await system.Api.GetStringAsync($"/runs/{runId}"));
-        Assert.Equal(ErrorType.SessionError, Assert.Single((await system.GetRunAsync(runId)).FailedJobs).ErrorType);
+        Assert.Equal(ErrorType.LayoutChanged, Assert.Single((await system.GetRunAsync(runId)).FailedJobs).ErrorType);
 
         // The worker logs the whole exception.
         var error = await Assert.ThrowsAsync<PortalException>(() => system.Session.RefreshAsync(0, CancellationToken.None));

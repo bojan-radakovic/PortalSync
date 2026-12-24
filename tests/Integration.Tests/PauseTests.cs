@@ -160,6 +160,54 @@ public sealed class PauseTests(Infrastructure infrastructure)
         await AssertFailureAsync(portal, ErrorType.LayoutChanged, layoutFailures: 1);
     }
 
+    private const string StatusField = """
+        <label for="s">Status</label><select id="s"><option>New</option><option>Shipped</option></select>
+        """;
+
+    private const string SaveButton = "<button>Save</button>";
+
+    [Theory]
+    [InlineData("""<label for="s">Status</label><select id="s"><option>Dispatched</option></select>""" + SaveButton)]
+    [InlineData("""<label for="s">Status</label><select id="s" disabled><option>Shipped</option></select>""" + SaveButton)]
+    [InlineData("""<label for="s">Status</label><input id="s">""" + SaveButton)]
+    [InlineData(StatusField + """<label for="t">Status</label><input id="t">""" + SaveButton)]
+    [InlineData(StatusField + "<button disabled>Save</button>")]
+    [InlineData(StatusField + SaveButton + SaveButton)]
+    public async Task Control_that_cannot_be_used_means_a_changed_form(string form)
+    {
+        await using var portal = PortalWithEditForm(form);
+        await AssertFailureAsync(portal, ErrorType.LayoutChanged, layoutFailures: 1);
+    }
+
+    [Fact]
+    public async Task Extra_controls_with_similar_names_do_no_harm()
+    {
+        await using var portal = PortalWithEditForm(
+            StatusField + """<label for="n">Status note</label><input id="n"><button>Save draft</button>""" + SaveButton);
+        await portal.StartAsync();
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        await system.CreateRunAsync(new { orders = new[] { new { orderNumber = "ORD-0001", targetStatus = "Shipped" } } });
+        await system.StartWorkerAsync([.. Fast, $"--Portal:BaseUrl={portal.Urls.Single()}"]);
+        await system.WaitForHandledAsync(1);
+
+        var job = await system.QueryAsync(db => db.Jobs.SingleAsync());
+        Assert.Equal((JobStatus.Succeeded, "CNF-1"), (job.Status, job.ConfirmationId));
+    }
+
+    private static WebApplication PortalWithEditForm(string form)
+    {
+        var portal = WebApplication.Create(["--urls=http://127.0.0.1:0"]);
+        portal.MapGet("/orders", (string? number) => Page("page-orders", """
+            <form><label for="o">Order number</label><input id="o" name="number"><button>Search</button></form>
+            """ + (number is null ? "" : """<span data-testid="order-status">New</span> <a href="/edit">Edit</a>""")));
+        portal.MapGet("/edit", () => Page("page-order-edit", $"""<form method="post">{form}</form>"""));
+        portal.MapPost("/edit", () => Page("page-confirmation", """<b data-testid="confirmation-id">CNF-1</b>"""));
+        return portal;
+
+        static IResult Page(string marker, string content) =>
+            Results.Content($"""<body data-testid="{marker}">{content}</body>""", "text/html");
+    }
+
     [Fact]
     public async Task Half_a_page_after_a_click_is_slow_and_not_changed()
     {

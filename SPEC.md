@@ -173,7 +173,7 @@ claim. A job that hits the limit fails as `Transient`.
 | Type | How it is recognised | What happens |
 | --- | --- | --- |
 | `Transient` | Network error, HTTP 5xx, a timeout before any page marker appears, or a crashed browser or Playwright driver | Retry, then `Failed` |
-| `LayoutChanged` | Page returned 200 and the marker of the expected page is present, but an expected label, button or link is missing. The login form counts too | No retry, counts toward the circuit breaker |
+| `LayoutChanged` | Page returned 200 and the marker of the expected page is present, but an expected field, option, button or link is missing, disabled, there twice or of another kind. The login form counts too | No retry, counts toward the circuit breaker |
 | `OrderNotFound` | The orders page says the order does not exist | No retry |
 | `SessionError` | Login form appears again after a refresh, or the login is rejected | No retry |
 | `Unexpected` | Anything else | No retry |
@@ -181,7 +181,8 @@ claim. A job that hits the limit fails as `Transient`.
 - Playwright reports a missing control as a timeout and does not throw on HTTP 5xx, so check
   the response status, then the login marker, then the expected page marker, and only then
   look for controls. The marker can arrive before the rest of the page, so also wait for the
-  whole document. Otherwise a slow page looks like a changed one.
+  whole document. Otherwise a slow page looks like a changed one. Names must match exactly, so
+  an extra field or button does no harm.
 - Retries use exponential backoff and jitter through a resilience pipeline: 3 attempts in
   total (`MaxRetryAttempts = 2`). Every retry starts again from step 3, never from the Save
   click, so an ambiguous save is checked before it is repeated.
