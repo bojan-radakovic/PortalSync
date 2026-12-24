@@ -66,6 +66,10 @@ services:
     environment:
       ConnectionStrings__Postgres: Host=postgres;Database=portalsync;Username=portalsync;Password=${POSTGRES_PASSWORD}
       ConnectionStrings__RabbitMq: amqp://portalsync:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      Demo__PortalUrl: http://vendor-portal:8080 # the page can make the portal misbehave
+    user: ${WORKER_USER:-1654} # the same as the worker: only that user can open the traces
+    volumes:
+      - ./traces:/app/traces:ro
     ports:
       - "127.0.0.1:5081:8080"
     depends_on:

@@ -50,6 +50,11 @@ traces=$(find "$E2E_TRACES" -name '*.zip')
 [ -n "$traces" ] || { echo "No traces in $E2E_TRACES." >&2; exit 1; }
 while read -r trace; do cat "$trace" > /dev/null; done <<< "$traces"
 docker compose logs --no-color api worker > "$output/api-and-worker.log"
+# The page asks every second, so a line per query would bury everything else.
+if grep -qE "Executed DbCommand|Start processing HTTP request" "$output/api-and-worker.log"; then
+  echo "The logs contain every query or request." >&2
+  exit 1
+fi
 if grep -q "$PORTAL_PASSWORD" "$output/api-and-worker.log"; then
   echo "The portal password is in the logs." >&2
   exit 1

@@ -1,3 +1,4 @@
+using Data;
 using Microsoft.Playwright;
 
 namespace Worker;
@@ -43,7 +44,7 @@ internal sealed class AttemptTrace : IAsyncDisposable
         try
         {
             File.Delete(path);
-            File.Delete(ScreenshotPath(path));
+            File.Delete(TraceFiles.Screenshot(path));
         }
         catch (DirectoryNotFoundException)
         {
@@ -54,8 +55,6 @@ internal sealed class AttemptTrace : IAsyncDisposable
             logger.LogWarning("Could not delete an old trace: {Error}", e.Message);
         }
     }
-
-    private static string ScreenshotPath(string path) => Path.ChangeExtension(path, ".png");
 
     private async Task SaveAndCloseAsync()
     {
@@ -72,7 +71,7 @@ internal sealed class AttemptTrace : IAsyncDisposable
             {
                 try
                 {
-                    await page.ScreenshotAsync(new() { Path = ScreenshotPath(_path), Timeout = ScreenshotTimeoutMs });
+                    await page.ScreenshotAsync(new() { Path = TraceFiles.Screenshot(_path), Timeout = ScreenshotTimeoutMs });
                 }
                 catch (Exception e)
                 {

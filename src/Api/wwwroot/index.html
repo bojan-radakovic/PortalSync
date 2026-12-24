@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+  <title>PortalSync</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header>
+    <h1>PortalSync</h1>
+    <p id="portal" class="portal" role="status">Connecting…</p>
+    <button id="pause" type="button" hidden>Pause</button>
+    <button id="resume" type="button" class="primary" hidden>Resume</button>
+    <a href="swagger">API</a>
+  </header>
+  <p id="message" class="message" role="alert" hidden></p>
+
+  <div class="layout">
+    <aside>
+      <section aria-labelledby="start-title">
+        <h2 id="start-title">New run</h2>
+        <form id="start">
+          <label for="count">Random order changes</label>
+          <div class="row">
+            <input id="count" type="number" min="1" max="200" value="50" required>
+            <button type="submit" class="primary">Start run</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="demo" aria-labelledby="demo-title" hidden>
+        <h2 id="demo-title">Portal behaviour</h2>
+        <div id="scenarios" class="scenarios"></div>
+        <p id="scenario-text" class="hint"></p>
+      </section>
+
+      <section aria-labelledby="runs-title">
+        <h2 id="runs-title">Runs</h2>
+        <button id="all-runs" type="button" class="run">All runs</button>
+        <div id="runs"></div>
+      </section>
+    </aside>
+
+    <main aria-labelledby="jobs-title">
+      <div class="jobs-head">
+        <h2 id="jobs-title">Jobs</h2>
+        <span id="total" class="hint" role="status"></span>
+      </div>
+      <div class="filters">
+        <input id="search" type="search" maxlength="100" autocomplete="off" aria-label="Search jobs"
+          placeholder="Order, confirmation or job id">
+        <select id="status" aria-label="Status">
+          <option value="">Every status</option>
+          <option>Pending</option>
+          <option value="InProgress">In progress</option>
+          <option>Succeeded</option>
+          <option>Skipped</option>
+          <option>Failed</option>
+        </select>
+      </div>
+      <div class="table">
+        <table>
+          <thead>
+            <tr><th>Order</th><th>Change to</th><th>Status</th><th class="number">Attempts</th><th>Result</th><th>Updated</th></tr>
+          </thead>
+          <tbody id="jobs"></tbody>
+        </table>
+        <p id="empty" class="empty" hidden></p>
+      </div>
+      <nav class="pages" aria-label="Pages of jobs">
+        <button id="previous" type="button">Previous</button>
+        <span id="page"></span>
+        <button id="next" type="button">Next</button>
+      </nav>
+    </main>
+  </div>
+
+  <dialog id="details" aria-labelledby="details-title">
+    <div class="details-head">
+      <h2 id="details-title"></h2>
+      <button id="close" type="button">Close</button>
+    </div>
+    <p id="details-error" class="error" hidden></p>
+    <dl id="fields"></dl>
+    <div id="actions" class="row">
+      <button id="retry" type="button" class="primary">Retry job</button>
+      <a id="trace" class="button">Download trace</a>
+      <a id="viewer" href="https://trace.playwright.dev" target="_blank" rel="noopener noreferrer">Open the trace viewer</a>
+    </div>
+    <figure id="screenshot">
+      <img alt="The portal page when the job failed">
+      <figcaption>The page when the job failed</figcaption>
+    </figure>
+  </dialog>
+  <script src="app.js" type="module"></script>
+</body>
+</html>

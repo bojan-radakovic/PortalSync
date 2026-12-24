@@ -167,8 +167,7 @@ public sealed class JobProcessor(
         timeout.CancelAfter(TimeSpan.FromSeconds(options.Value.JobTimeoutSeconds));
 
         var databaseFailed = false;
-        // Not named after the order: that text comes from the caller and could point outside the folder.
-        var tracePath = Path.Combine(options.Value.TracesPath, job.RunId.ToString(), $"{job.Id}.zip");
+        var tracePath = TraceFiles.Trace(options.Value.TracesPath, job.RunId, job.Id);
 
         try
         {

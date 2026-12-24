@@ -9,6 +9,8 @@ services:
     ports: !reset []
   api:
     ports: !reset []
+    volumes:
+      - ${E2E_TRACES}:/app/traces:ro
   traces-owner:
     volumes:
       - ${E2E_TRACES}:/app/traces

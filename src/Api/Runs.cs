@@ -12,6 +12,8 @@ public sealed record OrderChange(string OrderNumber, OrderStatus? TargetStatus);
 
 public sealed record RunCreated(Guid Id, int Jobs);
 
+public sealed record RunSummary(Guid Id, DateTimeOffset CreatedAt, string Status, IReadOnlyDictionary<JobStatus, int> Counts);
+
 public sealed record RunDetails(
     Guid Id, DateTimeOffset CreatedAt, string Status, IReadOnlyDictionary<JobStatus, int> Counts, IReadOnlyList<FailedJob> FailedJobs);
 
@@ -22,12 +24,15 @@ public static class RunEndpoints
     /// <summary>The portal is seeded with ORD-0001 to ORD-0200.</summary>
     private const int SeededOrders = 200;
 
+    private const int ListedRuns = 20;
+
     public static void MapRuns(this WebApplication app)
     {
         app.MapPost("/runs", CreateAsync)
             .Produces<RunCreated>(StatusCodes.Status201Created)
             .ProducesValidationProblem()
             .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+        app.MapGet("/runs", ListAsync);
         app.MapGet("/runs/{id:guid}", GetAsync)
             .Produces<RunDetails>()
             .Produces(StatusCodes.Status404NotFound);
@@ -81,18 +86,37 @@ public static class RunEndpoints
         }
 
         var counts = run.Jobs.GroupBy(j => j.Status).ToDictionary(g => g.Key, g => g.Count());
-        var status =
-            counts.ContainsKey(JobStatus.Pending) || counts.ContainsKey(JobStatus.InProgress) ? "Running"
-            : counts.ContainsKey(JobStatus.Failed) ? "CompletedWithErrors"
-            : "Completed";
         var failed = run.Jobs
             .Where(j => j.Status == JobStatus.Failed)
             .OrderBy(j => j.OrderNumber)
             .Select(j => new FailedJob(j.Id, j.OrderNumber, j.ErrorType, j.LastError, j.TracePath))
             .ToList();
 
-        return Results.Ok(new RunDetails(run.Id, run.CreatedAt, status, counts, failed));
+        return Results.Ok(new RunDetails(run.Id, run.CreatedAt, DescribeStatus(counts), counts, failed));
     }
+
+    /// <summary>The newest runs, without their jobs.</summary>
+    private static async Task<IReadOnlyList<RunSummary>> ListAsync(PortalSyncDbContext db, CancellationToken ct)
+    {
+        var runs = await db.Runs.AsNoTracking().OrderByDescending(r => r.CreatedAt).Take(ListedRuns).ToListAsync(ct);
+        var ids = runs.Select(r => r.Id).ToList();
+        var counts = await db.Jobs
+            .Where(j => ids.Contains(j.RunId))
+            .GroupBy(j => new { j.RunId, j.Status })
+            .Select(g => new { g.Key.RunId, g.Key.Status, Count = g.Count() })
+            .ToListAsync(ct);
+        return
+        [
+            .. from run in runs
+               let ofRun = counts.Where(c => c.RunId == run.Id).ToDictionary(c => c.Status, c => c.Count)
+               select new RunSummary(run.Id, run.CreatedAt, DescribeStatus(ofRun), ofRun)
+        ];
+    }
+
+    private static string DescribeStatus(IReadOnlyDictionary<JobStatus, int> counts) =>
+        counts.ContainsKey(JobStatus.Pending) || counts.ContainsKey(JobStatus.InProgress) ? "Running"
+        : counts.ContainsKey(JobStatus.Failed) ? "CompletedWithErrors"
+        : "Completed";
 
     private static string? Validate(CreateRunRequest request)
     {

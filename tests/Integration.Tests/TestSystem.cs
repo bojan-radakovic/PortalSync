@@ -23,7 +23,7 @@ public sealed class TestSystem : IAsyncDisposable
     private const string Email = "worker@portal.test";
     public const string Password = "integration-test";
 
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter() }
     };
@@ -31,18 +31,16 @@ public sealed class TestSystem : IAsyncDisposable
     private readonly string _postgres;
     private readonly string _rabbitMq;
     private readonly WebApplication _portal;
-    private readonly WebApplication _api;
+    private WebApplication _api = null!; // built once the address of the portal is known
     private IHost? _worker;
 
-    private TestSystem(string postgres, string rabbitMq, string apiRabbitMq, string[] portalSettings)
+    private TestSystem(string postgres, string rabbitMq, string[] portalSettings)
     {
         _postgres = postgres;
         _rabbitMq = rabbitMq;
         _portal = PortalApp.Build([
             "--urls=http://127.0.0.1:0", $"--Portal:Email={Email}", $"--Portal:Password={Password}",
             "--Portal:SessionMinutes=10", .. portalSettings]);
-        _api = ApiApp.Build([
-            "--urls=http://127.0.0.1:0", .. ConnectionStrings, $"--ConnectionStrings:RabbitMq={apiRabbitMq}"]);
     }
 
     public string StorageStatePath { get; } = Path.Combine(Path.GetTempPath(), $"portalsync-{Guid.NewGuid():N}.json");
@@ -76,7 +74,7 @@ public sealed class TestSystem : IAsyncDisposable
         {
             Database = $"test_{Guid.NewGuid():N}"
         };
-        var system = new TestSystem(postgres.ConnectionString, infrastructure.RabbitMq, apiRabbitMq, portalSettings);
+        var system = new TestSystem(postgres.ConnectionString, infrastructure.RabbitMq, portalSettings);
 
         await system.WithChannelAsync(async channel =>
         {
@@ -85,6 +83,9 @@ public sealed class TestSystem : IAsyncDisposable
             return await channel.QueuePurgeAsync(JobTopology.DeadLetterQueue);
         });
         await system._portal.StartAsync();
+        system._api = ApiApp.Build([
+            "--urls=http://127.0.0.1:0", .. system.ConnectionStrings, $"--ConnectionStrings:RabbitMq={apiRabbitMq}",
+            $"--Traces:Path={system.TracesPath}", $"--Demo:PortalUrl={system._portal.Urls.Single()}"]);
         await system._api.StartAsync();
         system.Api.BaseAddress = new Uri(system._api.Urls.Single());
         return system;
