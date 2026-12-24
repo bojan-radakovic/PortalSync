@@ -9,6 +9,8 @@ worker crashes halfway. The portal is a fake one, included here, that can misbeh
 
 ![A changed form pauses the portal, the trace shows why, and the run is finished later](docs/recovery.gif)
 
+*A real run and its real trace. The commands and answers are shortened; the full ones are below.*
+
 ## What it shows
 
 | Problem | What the system does |
@@ -44,7 +46,7 @@ flowchart LR
 
 ## Run it
 
-You need Docker with Compose 2.24 or newer, and nothing else.
+You need Docker with Compose 2.29 or newer, and nothing else.
 
 ```bash
 cp .env.example .env    # then replace the passwords in .env
@@ -168,8 +170,9 @@ docker compose kill worker
 docker compose up --detach worker
 ```
 
-The run goes on. The jobs that were interrupted wait until the claim of the dead worker ends, up to 3
-minutes, because nobody can tell a dead worker from a slow one. No order is saved twice.
+The run goes on. The jobs that were interrupted wait about 4 minutes: until the claim of the dead
+worker ends, because nobody can tell a dead worker from a slow one, and the next check finds them.
+No order is saved twice.
 
 ### Stop everything
 

@@ -39,7 +39,8 @@ docker run --rm --init --network "${COMPOSE_PROJECT_NAME}_default" \
 traces=$(find "$E2E_TRACES" -name '*.zip')
 [ -n "$traces" ] || { echo "No traces in $E2E_TRACES." >&2; exit 1; }
 while read -r trace; do cat "$trace" > /dev/null; done <<< "$traces"
-if docker compose logs --no-color api worker | grep -q "$PORTAL_PASSWORD"; then
+docker compose logs --no-color api worker > "$output/api-and-worker.log"
+if grep -q "$PORTAL_PASSWORD" "$output/api-and-worker.log"; then
   echo "The portal password is in the logs." >&2
   exit 1
 fi

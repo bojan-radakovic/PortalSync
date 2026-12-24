@@ -1,6 +1,9 @@
 using Data;
 using Microsoft.Extensions.DependencyInjection;
+using Polly;
 using Polly.Registry;
+using Polly.Retry;
+using Polly.Testing;
 
 namespace Worker.Tests;
 
@@ -24,15 +27,28 @@ public sealed class RetryPipelineTests
         Assert.Equal((type, expectedAttempts), (error.Type, attempts));
     }
 
+    [Fact]
+    public async Task Waits_grow_from_the_configured_delay()
+    {
+        await using var services = BuildServices(retryDelaySeconds: 7);
+        var retry = Assert.IsType<RetryStrategyOptions>(GetPipeline(services).GetPipelineDescriptor().FirstStrategy.Options);
+
+        Assert.Equal((TimeSpan.FromSeconds(7), DelayBackoffType.Exponential, true), (retry.Delay, retry.BackoffType, retry.UseJitter));
+    }
+
     private static async Task RunAsync(Func<CancellationToken, ValueTask> attempt)
     {
-        await using var services = new ServiceCollection()
+        await using var services = BuildServices(retryDelaySeconds: 0);
+        await GetPipeline(services).ExecuteAsync(attempt);
+    }
+
+    private static ServiceProvider BuildServices(double retryDelaySeconds) =>
+        new ServiceCollection()
             .AddLogging()
-            .AddSingleton(Microsoft.Extensions.Options.Options.Create(new WorkerOptions { RetryDelaySeconds = 0 }))
+            .AddSingleton(Microsoft.Extensions.Options.Options.Create(new WorkerOptions { RetryDelaySeconds = retryDelaySeconds }))
             .AddPortalRetries()
             .BuildServiceProvider();
-        await services.GetRequiredService<ResiliencePipelineProvider<string>>()
-            .GetPipeline(PortalErrors.RetryPipeline)
-            .ExecuteAsync(attempt);
-    }
+
+    private static ResiliencePipeline GetPipeline(IServiceProvider services) =>
+        services.GetRequiredService<ResiliencePipelineProvider<string>>().GetPipeline(PortalErrors.RetryPipeline);
 }
