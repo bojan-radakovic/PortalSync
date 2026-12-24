@@ -77,10 +77,11 @@ public sealed class JobProcessor(
             var result = await pipelines.GetPipeline(PortalErrors.RetryPipeline).ExecuteAsync(async ct =>
             {
                 job.Attempts++;
+                AttemptTrace.Delete(tracePath, logger); // of an earlier attempt
                 return await updater.UpdateAsync(job.OrderNumber, job.TargetStatus, tracePath, MarkSaveAttempt, ct);
             }, timeout.Token);
 
-            AttemptTrace.Delete(tracePath, logger); // of an earlier attempt
+            AttemptTrace.Delete(tracePath, logger); // of the page that asked for a login
             job.ConfirmationId = result.ConfirmationId;
             // Already at the target after a save of ours: that save worked, only its answer was lost.
             var succeeded = result.Changed || job.SaveAttemptedAt is not null;

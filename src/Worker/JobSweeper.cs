@@ -25,7 +25,11 @@ public sealed class JobSweeper(
             {
                 await SweepAsync(stopping);
             }
-            catch (Exception e) when (!stopping.IsCancellationRequested)
+            catch (Exception) when (stopping.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception e)
             {
                 logger.LogWarning("Could not look for stuck jobs, trying again later: {Error}", e.Message);
             }

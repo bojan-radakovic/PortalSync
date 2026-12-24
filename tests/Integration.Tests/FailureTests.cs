@@ -218,6 +218,25 @@ public sealed class FailureTests(Infrastructure infrastructure)
         }
     }
 
+    [Fact]
+    public async Task Failure_before_recording_starts_does_not_show_an_older_trace()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        var runId = await system.CreateRunAsync(Order("ORD-9999", "Shipped"));
+        await system.StartWorkerAsync();
+        await system.WaitForHandledAsync(1);
+        var failed = Assert.Single((await system.GetRunAsync(runId)).FailedJobs);
+        Assert.NotNull(failed.TracePath);
+
+        await system.Browsers.DisposeAsync(); // no browser, so nothing to record
+        Assert.Equal(HttpStatusCode.Accepted, await system.RetryAsync(failed.Id));
+        await system.WaitForHandledAsync(2);
+
+        failed = Assert.Single((await system.GetRunAsync(runId)).FailedJobs);
+        Assert.Equal(ErrorType.Unexpected, failed.ErrorType);
+        Assert.Null(failed.TracePath);
+    }
+
     private static object Order(string orderNumber, string targetStatus) =>
         new { orders = new[] { new { orderNumber, targetStatus } } };
 }
