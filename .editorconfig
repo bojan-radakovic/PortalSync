@@ -1,0 +1,22 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[*.cs]
+indent_size = 4
+dotnet_sort_system_directives_first = true
+csharp_style_namespace_declarations = file_scoped:warning
+csharp_prefer_braces = true:warning
+dotnet_diagnostic.IDE0005.severity = warning # unused using
+dotnet_diagnostic.IDE0011.severity = warning # missing braces
+dotnet_diagnostic.IDE0161.severity = warning # file-scoped namespace
+
+# Written by dotnet-ef
+[src/Data/Migrations/*.cs]
+generated_code = true
