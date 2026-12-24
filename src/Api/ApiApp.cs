@@ -33,6 +33,7 @@ public static class ApiApp
         var app = builder.Build();
 
         app.UseExceptionHandler();
+        app.UseSameOriginOnly();
         app.UseDefaultFiles();
         app.UseStaticFiles(new StaticFileOptions
         {

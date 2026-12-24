@@ -198,7 +198,8 @@ No order is saved twice.
 - **No outbox.** If the Api stops between storing and publishing, the sweeper repairs that within
   minutes. For this load that is simpler, and good enough.
 - **No login on the page, the Api or `/chaos`.** All ports are open on this computer only. Do not
-  publish them: the page also gives out traces, which can contain sessions.
+  publish them: the page also gives out traces, which can contain sessions. The Api answers only under
+  the names of this computer and refuses changes that another website sends.
 - **The page asks once a second.** Pushing changes to it would save little here and needs a connection
   to look after.
 
