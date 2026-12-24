@@ -100,7 +100,8 @@ A deliberately simple portal that behaves like a real third-party system.
   missing or unknown status or the same order twice in one request with 400. Creates the run and its
   jobs in one transaction, with `LastPublishedAt` already set, then publishes one persistent
   message per job with `MessageId = JobId`. The Api does not touch the job rows after
-  publishing, because a worker may already be updating them.
+  publishing, because a worker may already be updating them. Each publish has 10 seconds,
+  because a broker that is low on memory or disk blocks its publishers. Then the Api answers 503.
 - `GET /runs/{id}` — run status, counts per job status, plus failed jobs with their error
   type, last error and trace path.
 - `POST /jobs/{id}/retry` — resets a failed job to `Pending`, clears its attempts, error and
@@ -123,13 +124,19 @@ A deliberately simple portal that behaves like a real third-party system.
   every few seconds, then subscribes again when the pause ends. Messages wait in the queue,
   so no delayed requeue is needed. A job already in progress finishes. A message delivered
   but not yet claimed goes back to the queue after the consumer is cancelled.
+- When the connection, the channel or the consumer is lost, the worker lets running jobs
+  finish and connects again. The automatic recovery of the client is off in the worker, because
+  it does not notice a deleted queue.
 
 #### Per job
 
 1. If the portal is paused, return the message as described above and stop.
 2. Claim the job with one atomic update: set `InProgress` and `ClaimedUntil` where the job
    is `Pending`, or is `InProgress` with an expired `ClaimedUntil`. If no row changes, the
-   message is a duplicate or the job is already finished: ack and stop.
+   message is a duplicate or the job is already finished: ack and stop. The exception is an
+   unfinished job whose message was redelivered or failed here before, for example during a
+   database outage: its owner may be gone, so keep the message and try again until the job is
+   finished or its claim runs out.
 3. Create a context from the saved storage state if it exists.
 4. Open the order. The session can expire at any point, so after every navigation, including
    the one after Save, look for the `page-login` marker first. If it is there, refresh the
@@ -154,7 +161,10 @@ claim. A job that hits the limit fails as `Transient`.
   lock lets only one job log in. The others wait, see that the file is newer than the one
   they loaded, and use it instead of logging in again.
 - The login runs in its own context without tracing. The state is written to a temporary
-  file and renamed, so no job reads a half-written file.
+  file of its own, readable only by the user, and renamed, so no job reads a half-written file.
+- A session file that cannot be read is ignored, which leads to a new login.
+- Playwright quotes the typed text in its error messages, so errors from filling in the login
+  form are replaced before they reach the log or the database.
 
 #### Error handling
 

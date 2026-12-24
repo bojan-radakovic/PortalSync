@@ -22,9 +22,34 @@ public sealed class JobConsumer(
     /// <summary>The most jobs that ran at the same time.</summary>
     public int PeakRunning { get; private set; }
 
+    /// <summary>
+    /// Connects again whenever the consumer is lost. The automatic recovery of the client is off,
+    /// because it misses some cases, such as a deleted queue, and two mechanisms would collide.
+    /// </summary>
     protected override async Task ExecuteAsync(CancellationToken stopping)
     {
-        await using var connection = await ConnectAsync(stopping);
+        while (!stopping.IsCancellationRequested)
+        {
+            try
+            {
+                await ConsumeAsync(stopping);
+            }
+            catch (Exception) when (stopping.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning("RabbitMQ is not available, trying again: {Error}", e.Message);
+                await Task.Delay(RetryDelay, stopping);
+            }
+        }
+    }
+
+    /// <summary>Handles messages until the worker stops. Throws when the consumer is lost.</summary>
+    private async Task ConsumeAsync(CancellationToken stopping)
+    {
+        await using var connection = await factory.CreateConnectionAsync(stopping);
 
         // The client handles one message at a time unless the channel says otherwise.
         var parallel = options.Value.MaxParallelJobs;
@@ -33,41 +58,54 @@ public sealed class JobConsumer(
             publisherConfirmationTrackingEnabled: false,
             consumerDispatchConcurrency: parallel), stopping);
 
+        var lost = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        channel.ChannelShutdownAsync += (_, reason) =>
+        {
+            lost.TrySetResult(reason.ReplyText);
+            return Task.CompletedTask;
+        };
+
         await JobTopology.DeclareAsync(channel, stopping);
         await channel.BasicQosAsync(prefetchSize: 0, prefetchCount: parallel, global: false, stopping);
 
         var consumer = new AsyncEventingBasicConsumer(channel);
         consumer.ReceivedAsync += (_, message) => HandleAsync(channel, message, stopping);
+        consumer.UnregisteredAsync += (_, _) =>
+        {
+            lost.TrySetResult("the broker cancelled the consumer");
+            return Task.CompletedTask;
+        };
         var tag = await channel.BasicConsumeAsync(JobTopology.Queue, autoAck: false, consumer, stopping);
         logger.LogInformation("Waiting for jobs, up to {MaxParallelJobs} at a time", parallel);
 
         try
         {
-            await Task.Delay(Timeout.Infinite, stopping);
+            var reason = await lost.Task.WaitAsync(stopping);
+            logger.LogWarning("The consumer was lost: {Reason}. Running jobs finish first", reason);
+
+            // Otherwise a new consumer would add its jobs to the ones still running.
+            while (Volatile.Read(ref _running) > 0)
+            {
+                await Task.Delay(100, stopping);
+            }
+
+            throw new InvalidOperationException($"The consumer was lost: {reason}");
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
         {
             // Stop taking messages, then let running jobs store their state and answer.
-            await channel.BasicCancelAsync(tag, cancellationToken: CancellationToken.None);
+            try
+            {
+                await channel.BasicCancelAsync(tag, cancellationToken: CancellationToken.None);
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning("The connection was lost while stopping: {Error}", e.Message);
+            }
+
             for (var i = 0; i < 200 && Volatile.Read(ref _running) > 0; i++)
             {
                 await Task.Delay(100, CancellationToken.None);
-            }
-        }
-    }
-
-    private async Task<IConnection> ConnectAsync(CancellationToken stopping)
-    {
-        while (true)
-        {
-            try
-            {
-                return await factory.CreateConnectionAsync(stopping);
-            }
-            catch (Exception e) when (!stopping.IsCancellationRequested)
-            {
-                logger.LogWarning("RabbitMQ is not available, trying again: {Error}", e.Message);
-                await Task.Delay(RetryDelay, stopping);
             }
         }
     }
@@ -109,21 +147,32 @@ public sealed class JobConsumer(
             return MessageOutcome.DeadLetter;
         }
 
-        try
+        logger.LogInformation("Received job {JobId}, {Running} running", jobId, running);
+
+        // Try again here and not through the queue: the broker limits how often a message can return.
+        for (var retried = message.Redelivered; ; retried = true)
         {
-            logger.LogInformation("Received job {JobId}, {Running} running", jobId, running);
-            return await processor.ProcessAsync(jobId, stopping);
-        }
-        catch (Exception e)
-        {
-            // Not a job failure: the database is down, for example. Wait, so the message does not spin.
-            logger.LogError(e, "Could not process job {JobId}, message returned to the queue", jobId);
-            if (!stopping.IsCancellationRequested)
+            try
             {
-                await Task.Delay(RetryDelay, CancellationToken.None);
+                var outcome = await processor.ProcessAsync(jobId, retried, stopping);
+                if (outcome != MessageOutcome.Wait)
+                {
+                    return outcome;
+                }
+
+                logger.LogInformation("Job {JobId} is unfinished and still claimed, waiting", jobId);
+            }
+            catch (Exception e)
+            {
+                // Not a job failure: the database is down, for example.
+                logger.LogError(e, "Could not process job {JobId}, trying again", jobId);
             }
 
-            return MessageOutcome.Requeue;
+            await Task.Delay(RetryDelay, stopping).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (stopping.IsCancellationRequested)
+            {
+                return MessageOutcome.Requeue;
+            }
         }
     }
 

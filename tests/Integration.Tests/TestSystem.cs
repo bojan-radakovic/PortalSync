@@ -20,7 +20,7 @@ namespace Integration.Tests;
 public sealed class TestSystem : IAsyncDisposable
 {
     private const string Email = "worker@portal.test";
-    private const string Password = "integration-test";
+    public const string Password = "integration-test";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -33,14 +33,15 @@ public sealed class TestSystem : IAsyncDisposable
     private readonly WebApplication _api;
     private IHost? _worker;
 
-    private TestSystem(string postgres, string rabbitMq, int portalDelayMs)
+    private TestSystem(string postgres, string rabbitMq, int portalDelayMs, string apiRabbitMq)
     {
         _postgres = postgres;
         _rabbitMq = rabbitMq;
         _portal = PortalApp.Build([
             "--urls=http://127.0.0.1:0", $"--Portal:Email={Email}", $"--Portal:Password={Password}",
             "--Portal:SessionMinutes=10", $"--Chaos:DelayMs={portalDelayMs}"]);
-        _api = ApiApp.Build(["--urls=http://127.0.0.1:0", .. ConnectionStrings]);
+        _api = ApiApp.Build([
+            "--urls=http://127.0.0.1:0", .. ConnectionStrings, $"--ConnectionStrings:RabbitMq={apiRabbitMq}"]);
     }
 
     public string StorageStatePath { get; } = Path.Combine(Path.GetTempPath(), $"portalsync-{Guid.NewGuid():N}.json");
@@ -56,13 +57,14 @@ public sealed class TestSystem : IAsyncDisposable
     private string[] ConnectionStrings =>
         [$"--ConnectionStrings:Postgres={_postgres}", $"--ConnectionStrings:RabbitMq={_rabbitMq}"];
 
-    public static async Task<TestSystem> StartAsync(Infrastructure infrastructure, int portalDelayMs = 0)
+    public static async Task<TestSystem> StartAsync(
+        Infrastructure infrastructure, int portalDelayMs = 0, string? apiRabbitMq = null)
     {
         var postgres = new NpgsqlConnectionStringBuilder(infrastructure.Postgres)
         {
             Database = $"test_{Guid.NewGuid():N}"
         };
-        var system = new TestSystem(postgres.ConnectionString, infrastructure.RabbitMq, portalDelayMs);
+        var system = new TestSystem(postgres.ConnectionString, infrastructure.RabbitMq, portalDelayMs, apiRabbitMq ?? infrastructure.RabbitMq);
 
         await system.WithChannelAsync(async channel =>
         {
@@ -76,11 +78,14 @@ public sealed class TestSystem : IAsyncDisposable
         return system;
     }
 
-    public async Task StartWorkerAsync()
+    /// <summary>Later settings win, so <paramref name="settings"/> can replace the usual ones.</summary>
+    public IHost BuildWorker(params string[] settings) => WorkerApp.Build([
+        .. ConnectionStrings, $"--Portal:BaseUrl={_portal.Urls.Single()}", $"--Portal:Email={Email}",
+        $"--Portal:Password={Password}", $"--Worker:StorageStatePath={StorageStatePath}", .. settings]);
+
+    public async Task StartWorkerAsync(params string[] settings)
     {
-        _worker = WorkerApp.Build([
-            .. ConnectionStrings, $"--Portal:BaseUrl={_portal.Urls.Single()}", $"--Portal:Email={Email}",
-            $"--Portal:Password={Password}", $"--Worker:StorageStatePath={StorageStatePath}"]);
+        _worker = BuildWorker(settings);
         await _worker.StartAsync();
     }
 
@@ -115,6 +120,14 @@ public sealed class TestSystem : IAsyncDisposable
 
     public Task<uint> CountDeadLettersAsync() =>
         WithChannelAsync(channel => channel.MessageCountAsync(JobTopology.DeadLetterQueue));
+
+    public Task<uint> DeleteQueueAsync() => WithChannelAsync(channel => channel.QueueDeleteAsync(JobTopology.Queue));
+
+    public Task<uint> CountConsumersAsync() => WithChannelAsync(async channel =>
+    {
+        await JobTopology.DeclareAsync(channel);
+        return await channel.ConsumerCountAsync(JobTopology.Queue);
+    });
 
     /// <summary>Waits until the worker has answered this many messages, duplicates included.</summary>
     public Task WaitForHandledAsync(int messages) =>

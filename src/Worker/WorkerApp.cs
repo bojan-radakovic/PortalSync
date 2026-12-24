@@ -26,7 +26,11 @@ public static class WorkerApp
             .ValidateOnStart();
 
         builder.Services.AddDbContext<PortalSyncDbContext>(o => o.UseNpgsql(postgres));
-        builder.Services.AddSingleton<IConnectionFactory>(new ConnectionFactory { Uri = new Uri(rabbitMq) });
+        builder.Services.AddSingleton<IConnectionFactory>(new ConnectionFactory
+        {
+            Uri = new Uri(rabbitMq),
+            AutomaticRecoveryEnabled = false // JobConsumer does this itself
+        });
         builder.Services.AddSingleton<BrowserHost>();
         builder.Services.AddSingleton<PortalSession>();
         builder.Services.AddSingleton<OrderUpdater>();

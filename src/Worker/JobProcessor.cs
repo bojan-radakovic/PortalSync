@@ -9,20 +9,32 @@ public enum MessageOutcome
 {
     Ack,
     DeadLetter,
-    Requeue
+    Requeue,
+
+    /// <summary>Keep the message and try again: the job is unfinished, but its claim has not run out.</summary>
+    Wait
 }
 
 /// <summary>Runs one job from claim to stored result.</summary>
 public sealed class JobProcessor(
     IServiceScopeFactory scopes, OrderUpdater updater, IOptions<WorkerOptions> options, ILogger<JobProcessor> logger)
 {
-    public async Task<MessageOutcome> ProcessAsync(Guid jobId, CancellationToken stopping)
+    /// <param name="retried">
+    /// The message was handled before without an answer, so the owner of the claim may be gone.
+    /// </param>
+    public async Task<MessageOutcome> ProcessAsync(Guid jobId, bool retried, CancellationToken stopping)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<PortalSyncDbContext>();
 
         if (!await db.TryClaimJobAsync(jobId, TimeSpan.FromSeconds(options.Value.ClaimSeconds), stopping))
         {
+            if (retried && await db.Jobs.AnyAsync(
+                j => j.Id == jobId && (j.Status == JobStatus.Pending || j.Status == JobStatus.InProgress), stopping))
+            {
+                return MessageOutcome.Wait;
+            }
+
             logger.LogInformation("Job {JobId} is finished or belongs to another worker, message ignored", jobId);
             return MessageOutcome.Ack;
         }
@@ -43,7 +55,7 @@ public sealed class JobProcessor(
         catch (DbUpdateConcurrencyException)
         {
             logger.LogWarning("The claim was lost, so the result {Status} was not stored", job.Status);
-            return MessageOutcome.Ack;
+            return MessageOutcome.Wait; // until the job is finished
         }
 
         return outcome;

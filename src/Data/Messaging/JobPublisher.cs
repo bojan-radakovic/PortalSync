@@ -5,23 +5,35 @@ namespace Data.Messaging;
 /// <summary>Publishes one persistent message per job and waits for the broker to confirm it.</summary>
 public sealed class JobPublisher(IConnectionFactory factory) : IAsyncDisposable
 {
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
     private readonly SemaphoreSlim _lock = new(1, 1); // a channel must not be shared by parallel publishers
     private IConnection? _connection;
     private IChannel? _channel;
 
-    /// <summary>Throws if a message is not confirmed or cannot be routed to the queue.</summary>
+    /// <summary>
+    /// Throws if a message cannot be routed to the queue or is not confirmed in time. A broker that
+    /// is low on memory or disk blocks its publishers, and would otherwise block the caller too.
+    /// </summary>
     public async Task PublishAsync(IEnumerable<Guid> jobIds, CancellationToken ct = default)
+    {
+        foreach (var jobId in jobIds)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(Timeout);
+            await PublishAsync(jobId, timeout.Token);
+        }
+    }
+
+    private async Task PublishAsync(Guid jobId, CancellationToken ct)
     {
         await _lock.WaitAsync(ct);
         try
         {
             var channel = await GetChannelAsync(ct);
-            foreach (var jobId in jobIds)
-            {
-                var properties = new BasicProperties { MessageId = jobId.ToString(), Persistent = true };
-                await channel.BasicPublishAsync(
-                    JobTopology.Exchange, JobTopology.Queue, mandatory: true, properties, ReadOnlyMemory<byte>.Empty, ct);
-            }
+            var properties = new BasicProperties { MessageId = jobId.ToString(), Persistent = true };
+            await channel.BasicPublishAsync(
+                JobTopology.Exchange, JobTopology.Queue, mandatory: true, properties, ReadOnlyMemory<byte>.Empty, ct);
         }
         finally
         {

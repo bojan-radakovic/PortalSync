@@ -23,8 +23,7 @@ public sealed class PortalSession(
         await _lock.WaitAsync(ct); // waits for a login in progress, so its result is used
         try
         {
-            var context = await NewContextAsync(File.Exists(_statePath) ? _statePath : null, ct);
-            return (context, Logins);
+            return (await RestoreContextAsync(ct), Logins);
         }
         finally
         {
@@ -53,6 +52,24 @@ public sealed class PortalSession(
         }
     }
 
+    private async Task<IBrowserContext> RestoreContextAsync(CancellationToken ct)
+    {
+        if (File.Exists(_statePath))
+        {
+            try
+            {
+                return await NewContextAsync(_statePath, ct);
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested)
+            {
+                // Only the type: the message can quote the file, and the file holds cookies.
+                logger.LogWarning("The saved session cannot be used ({Error}), a new login follows", e.GetType().Name);
+            }
+        }
+
+        return await NewContextAsync(statePath: null, ct);
+    }
+
     private async Task LogInAsync(CancellationToken ct)
     {
         await using var context = await NewContextAsync(statePath: null, ct);
@@ -60,8 +77,7 @@ public sealed class PortalSession(
 
         var page = await context.NewPageAsync(ct);
         await page.OpenAsync("/login");
-        await page.GetByLabel("Email").FillAsync(portal.Value.Email);
-        await page.GetByLabel("Password").FillAsync(portal.Value.Password);
+        await FillCredentialsAsync(page, ct);
         await page.SubmitAsync(page.GetByRole(AriaRole.Button, new() { Name = "Log in" }));
 
         // A rejected login shows the login page again.
@@ -70,15 +86,48 @@ public sealed class PortalSession(
             throw new PortalException(ErrorType.SessionError, "The portal rejected the login.");
         }
 
-        // Write and rename, so nobody reads a half-written file.
-        var temporaryPath = _statePath + ".tmp";
-        await context.StorageStateAsync(new() { Path = temporaryPath });
+        await SaveStateAsync(await context.StorageStateAsync());
+    }
+
+    /// <summary>Playwright puts the typed text in its error messages, so those must not leave this method.</summary>
+    private async Task FillCredentialsAsync(IPage page, CancellationToken ct)
+    {
+        try
+        {
+            await page.GetByLabel("Email").FillAsync(portal.Value.Email);
+            await page.GetByLabel("Password").FillAsync(portal.Value.Password);
+        }
+        catch (Exception)
+        {
+            ct.ThrowIfCancellationRequested();
+            throw new PortalException(ErrorType.SessionError, "The login form could not be filled in.");
+        }
+    }
+
+    /// <summary>Writes and renames, so nobody reads a half-written file. Another worker may do the same.</summary>
+    private async Task SaveStateAsync(string state)
+    {
+        var temporaryPath = $"{_statePath}.{Guid.NewGuid():N}.tmp";
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
         if (!OperatingSystem.IsWindows())
         {
-            File.SetUnixFileMode(temporaryPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         }
 
-        File.Move(temporaryPath, _statePath, overwrite: true);
+        Directory.CreateDirectory(Path.GetDirectoryName(_statePath)!);
+        try
+        {
+            await using (var writer = new StreamWriter(temporaryPath, options))
+            {
+                await writer.WriteAsync(state);
+            }
+
+            File.Move(temporaryPath, _statePath, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temporaryPath);
+        }
     }
 
     private async Task<IBrowserContext> NewContextAsync(string? statePath, CancellationToken ct)
