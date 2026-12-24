@@ -19,7 +19,7 @@ minute; the first one also downloads the images.
 | --- | --- |
 | `docker-compose.yml` | The Compose file is valid |
 | `style, lint and vulnerable packages` | `dotnet format` with `.editorconfig`, known vulnerable NuGet packages |
-| `build and tests` | Release build with warnings as errors, then every test project |
+| `build and tests: <group>` | Release build with warnings as errors, then one group of the tests. The groups are in `scripts/test.sh` and together cover every test |
 
 ## When something fails
 

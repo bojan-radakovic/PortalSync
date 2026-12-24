@@ -249,7 +249,8 @@ idempotent; it would not be enough for actions such as payments. The README must
 - Accept: log in, search an order, change its status and see a confirmation id.
 
 ### Phase 2 — happy path and duplicate prevention
-- GitHub Actions: build and test on every pull request, extended as tests are added.
+- GitHub Actions: build and test on every pull request, extended as tests are added. The tests
+  run in groups at the same time (`scripts/test.sh`).
 - Data project with migrations, Api `POST /runs` and `GET /runs/{id}`.
 - Worker happy path: claim, storage state, check before acting, update, confirmation.
 - Integration tests against real RabbitMQ and PostgreSQL containers and VendorPortal on a
