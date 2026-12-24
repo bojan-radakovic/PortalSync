@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 output=${1:-$(mktemp -d)}
-mkdir -p "$output/traces"
+mkdir -p "$output" # not traces/: Docker creates it, as on the first start of the real system
 output=$(cd "$output" && pwd)
 
 export COMPOSE_PROJECT_NAME="portalsync-e2e-$$"
