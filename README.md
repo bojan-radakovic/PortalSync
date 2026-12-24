@@ -224,8 +224,9 @@ saved twice. `docker compose up --detach --wait` returns to one worker.
 - **No outbox.** If the Api stops between storing and publishing, the sweeper repairs that within
   minutes. For this load that is simpler, and good enough.
 - **No login on the page, the Api or `/chaos`.** All ports are open on this computer only. Do not
-  publish them: the page also gives out traces, which can contain sessions. The Api answers only under
-  the names of this computer and refuses changes that another website sends.
+  publish them: the page also gives out traces, which can contain sessions. The Api and the
+  dashboard with the timelines answer only under the names of this computer. The Api also refuses changes
+  that another website sends, and does not let one show the page in a frame.
 - **The page asks once a second.** Pushing changes to it would save little here and needs a connection
   to look after.
 

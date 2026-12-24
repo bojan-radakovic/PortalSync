@@ -18,6 +18,21 @@ public static class SameOriginOnly
         await next(context);
     });
 
+    /// <summary>
+    /// Another site could show the page in an invisible frame and make people click its buttons. Such a
+    /// click comes from the page itself, so only the browser can prevent it, by not showing the frame.
+    /// </summary>
+    public static void UseNoFrames(this WebApplication app) => app.Use((context, next) =>
+    {
+        // At the last moment, because the answer to an error starts with empty headers.
+        context.Response.OnStarting(() =>
+        {
+            context.Response.Headers.ContentSecurityPolicy = "frame-ancestors 'none'";
+            return Task.CompletedTask;
+        });
+        return next(context);
+    });
+
     private static bool ChangesSomething(HttpRequest request) =>
         !HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method) && !HttpMethods.IsOptions(request.Method);
 

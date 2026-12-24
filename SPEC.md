@@ -123,8 +123,9 @@ A deliberately simple portal that behaves like a real third-party system.
 - `POST /portal/pause` and `POST /portal/resume` — manual kill switch. Resume clears
   `IsPaused`, `PausedUntil` and `ConsecutiveLayoutFailures`. It does not retry failed jobs.
 - Has no login, so it protects itself from other websites in the same browser: it answers only under
-  the names in `AllowedHosts` (this computer), and refuses a `POST` that a browser sends from
-  another origin with 403.
+  the names in `AllowedHosts` (this computer), refuses a `POST` that a browser sends from
+  another origin with 403, and forbids browsers to show it in a frame of another site. The telemetry
+  dashboard has no login either, and answers only under its own names too.
 - Applies the database migrations at startup.
 - Serves the page at `/`: plain HTML, CSS and JavaScript without a build step or packages. It
   shows the runs, the jobs with search and details, the pause, and buttons for the chaos scenarios.
