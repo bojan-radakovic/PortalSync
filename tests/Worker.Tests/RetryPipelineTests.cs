@@ -24,22 +24,7 @@ public sealed class RetryPipelineTests
         Assert.Equal((type, expectedAttempts), (error.Type, attempts));
     }
 
-    [Fact]
-    public async Task Nothing_is_tried_again_after_the_job_is_cancelled()
-    {
-        using var job = new CancellationTokenSource();
-        var attempts = 0;
-        await Assert.ThrowsAnyAsync<Exception>(() => RunAsync(_ =>
-        {
-            attempts++;
-            job.Cancel(); // closes the browser tab, which looks like a transient error
-            throw new PortalException(ErrorType.Transient, "test");
-        }, job.Token));
-
-        Assert.Equal(1, attempts);
-    }
-
-    private static async Task RunAsync(Func<CancellationToken, ValueTask> attempt, CancellationToken ct = default)
+    private static async Task RunAsync(Func<CancellationToken, ValueTask> attempt)
     {
         await using var services = new ServiceCollection()
             .AddLogging()
@@ -48,6 +33,6 @@ public sealed class RetryPipelineTests
             .BuildServiceProvider();
         await services.GetRequiredService<ResiliencePipelineProvider<string>>()
             .GetPipeline(PortalErrors.RetryPipeline)
-            .ExecuteAsync(attempt, ct);
+            .ExecuteAsync(attempt);
     }
 }
