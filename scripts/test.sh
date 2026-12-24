@@ -14,7 +14,8 @@ case "${1:-}" in
   retries) filter="$retries" ;;
   pauses) filter="$pauses" ;;
   # Everything else, so a new test class cannot be left out.
-  rest) filter="${failures/\~/!~}&${retries/\~/!~}&${pauses/\~/!~}" ;;
+  # The E2E tests need the whole system, so they run with scripts/e2e.sh.
+  rest) filter="${failures/\~/!~}&${retries/\~/!~}&${pauses/\~/!~}&FullyQualifiedName!~E2E.Tests" ;;
   *) echo "usage: scripts/test.sh failures|retries|pauses|rest" >&2; exit 2 ;;
 esac
 

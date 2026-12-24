@@ -30,3 +30,37 @@ jobs:
         run: pwsh tests/Integration.Tests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium
       # PostgreSQL and RabbitMQ are started by the tests through Testcontainers.
       - run: scripts/test.sh ${{ matrix.tests }}
+        env:
+          TEST_TRACES: ${{ github.workspace }}/test-output
+      # The traces hold only data and sessions of the test portal.
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: traces-${{ matrix.tests }}
+          path: test-output
+          retention-days: 5
+          if-no-files-found: ignore
+
+  style:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - run: scripts/style.sh
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/e2e.sh test-output
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e
+          path: test-output
+          retention-days: 5
+          if-no-files-found: ignore

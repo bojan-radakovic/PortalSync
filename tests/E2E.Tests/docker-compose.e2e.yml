@@ -1,0 +1,17 @@
+# Used by scripts/e2e.sh on top of docker-compose.yml: no published ports, so it can run next to
+# the normal services, and a folder of its own for the traces.
+services:
+  postgres:
+    ports: !reset []
+  rabbitmq:
+    ports: !reset []
+  vendor-portal:
+    ports: !reset []
+  api:
+    ports: !reset []
+  traces-owner:
+    volumes:
+      - ${E2E_TRACES}:/app/traces
+  worker:
+    volumes:
+      - ${E2E_TRACES}:/app/traces

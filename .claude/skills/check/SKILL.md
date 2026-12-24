@@ -12,14 +12,15 @@ scripts/check.sh
 ```
 
 It needs only Docker. It works on a copy of the repository and starts its own PostgreSQL and
-RabbitMQ, so it does not touch the Compose services or their data. A run takes about a
-minute; the first one also downloads the images.
+RabbitMQ, so it does not touch the Compose services or their data. A run takes about
+three minutes; the first one also downloads the images.
 
 | Line | What it covers |
 | --- | --- |
 | `docker-compose.yml` | The Compose file is valid |
 | `style, lint and vulnerable packages` | `dotnet format` with `.editorconfig`, known vulnerable NuGet packages |
-| `build and tests: <group>` | Release build with warnings as errors, then one group of the tests. The groups are in `scripts/test.sh` and together cover every test |
+| `build and tests: <group>` | Release build with warnings as errors, then one group of the tests. The groups are in `scripts/test.sh` and together cover every test except the E2E tests |
+| `whole system in Docker Compose` | Builds the images, starts everything as `docker compose up` does, and runs the E2E tests (`scripts/e2e.sh`) |
 
 ## When something fails
 

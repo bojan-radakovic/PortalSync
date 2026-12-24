@@ -58,6 +58,62 @@ services:
       timeout: 3s
       retries: 12
 
+  api:
+    build:
+      context: .
+      dockerfile: src/Api/Dockerfile
+    init: true
+    environment:
+      ConnectionStrings__Postgres: Host=postgres;Database=portalsync;Username=portalsync;Password=${POSTGRES_PASSWORD}
+      ConnectionStrings__RabbitMq: amqp://portalsync:${RABBITMQ_PASSWORD}@rabbitmq:5672
+    ports:
+      - "127.0.0.1:5081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  # On Linux, Docker creates ./traces for root, and the worker could not write to it. Older traces
+  # get the new owner too, when WORKER_USER changes.
+  traces-owner:
+    build: &worker-build
+      context: .
+      dockerfile: src/Worker/Dockerfile
+    image: &worker-image ${COMPOSE_PROJECT_NAME}-worker
+    user: root
+    entrypoint: ["chown", "-R", "${WORKER_USER:-1654}", "/app/traces"]
+    network_mode: none
+    volumes:
+      - ./traces:/app/traces
+
+  worker:
+    build: *worker-build
+    image: *worker-image
+    init: true
+    restart: on-failure # after a crash, but not after docker compose stop or kill
+    user: ${WORKER_USER:-1654}
+    environment:
+      ConnectionStrings__Postgres: Host=postgres;Database=portalsync;Username=portalsync;Password=${POSTGRES_PASSWORD}
+      ConnectionStrings__RabbitMq: amqp://portalsync:${RABBITMQ_PASSWORD}@rabbitmq:5672
+      Portal__BaseUrl: http://vendor-portal:8080
+      Portal__Email: ${PORTAL_EMAIL}
+      Portal__Password: ${PORTAL_PASSWORD}
+    volumes:
+      - ./traces:/app/traces
+    depends_on:
+      api: # it creates the tables
+        condition: service_healthy
+      vendor-portal:
+        condition: service_healthy
+      traces-owner:
+        condition: service_completed_successfully
+
 volumes:
   postgres-data:
   rabbitmq-data:

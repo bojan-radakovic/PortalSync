@@ -36,7 +36,7 @@ src/
 tests/
   Worker.Tests/       Unit tests
   Integration.Tests/  Worker + RabbitMQ + PostgreSQL + VendorPortal together
-  E2E.Tests/          Playwright tests against a running VendorPortal
+  E2E.Tests/          The whole system in Docker Compose, seen from outside
 docker-compose.yml
 .github/workflows/ci.yml
 README.md
@@ -296,14 +296,18 @@ fail, so a run of 50 has roughly a one in three chance of at least one failed jo
 ### Phase 4 — CI, containers, docs
 - Unit tests: error classification, backoff settings, circuit breaker decisions. Write them
   with the code in phases 2 and 3; this phase fills the gaps.
-- E2E test: start VendorPortal on a real port and run the login + update flow with Playwright.
-- GitHub Actions (started in phase 2): add the unit and E2E tests, and upload
-  traces as artifacts with short retention when a test fails. CI uses test credentials only.
-- Worker Docker image based on `mcr.microsoft.com/playwright/dotnet:v<version>-noble`, which
-  ships the .NET 10 SDK, Chromium and its OS dependencies. The version must match the
-  `Microsoft.Playwright` package exactly (checked with 1.66.1).
+- E2E test: build the images, start the Compose file and check a run, a changed form and a
+  recovery over HTTP (`scripts/e2e.sh`). The integration tests already cover the login and update
+  flow against a real portal; nothing else covers the images and the Compose file.
+- GitHub Actions (started in phase 2): add the unit and E2E tests, code style and
+  vulnerable packages, and upload traces as artifacts with short retention when a test fails.
+  CI uses test credentials only.
+- Worker Docker image based on the .NET runtime image. The driver inside the
+  `Microsoft.Playwright` package installs the headless Chromium and its OS dependencies, so the
+  versions always match. It is about 1.5 GB; `mcr.microsoft.com/playwright/dotnet` is over 5 GB.
 - Api and Worker are added to `docker-compose.yml`. The Worker starts only when the Api is
-  healthy, because the Api applies the migrations. `traces/` is mounted to the host.
+  healthy, because the Api applies the migrations. `traces/` is mounted to the host, and the
+  trace path in the Api is relative, so it is also the path from the root of the repository.
 - Accept: on a clean machine with only Docker, `docker compose up` starts everything and the
   README steps reproduce every chaos scenario.
 - README: what the project shows, a short recording of a failure, its trace and the recovery,

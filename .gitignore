@@ -14,3 +14,4 @@ TestResults/
 appsettings.*.local.json
 storage-state*
 traces/
+test-output/
