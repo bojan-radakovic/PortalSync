@@ -24,6 +24,14 @@ public sealed class WorkerOptions
     [Range(1, 7200)]
     public int ClaimSeconds { get; init; } = 180;
 
+    /// <summary>How long the portal is paused after repeated changes of its pages.</summary>
+    [Range(1, 86_400)]
+    public int LayoutPauseSeconds { get; init; } = 300;
+
+    /// <summary>How often a paused worker looks whether the pause is over.</summary>
+    [Range(1, 300)]
+    public int PauseCheckSeconds { get; init; } = 3;
+
     /// <summary>How often the worker looks for stuck jobs.</summary>
     [Range(1, 3600)]
     public int SweepSeconds { get; init; } = 60;

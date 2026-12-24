@@ -77,8 +77,9 @@ public sealed class PortalSession(
 
         var page = await context.NewPageAsync(ct);
         await page.OpenAsync("/login");
-        await FillCredentialsAsync(page, ct);
-        await page.SubmitAsync(page.GetByRole(AriaRole.Button, new() { Name = "Log in" }));
+        await page.WaitForAnyAsync("page-login");
+        await FillCredentialsAsync(await page.FieldAsync("Email"), await page.FieldAsync("Password"), ct);
+        await page.SubmitAsync(await page.ButtonAsync("Log in"));
 
         // A rejected login shows the login page again.
         if (await page.WaitForAnyAsync("page-orders", "page-login") == "page-login")
@@ -90,12 +91,12 @@ public sealed class PortalSession(
     }
 
     /// <summary>Playwright puts the typed text in its error messages, so those must not leave this method.</summary>
-    private async Task FillCredentialsAsync(IPage page, CancellationToken ct)
+    private async Task FillCredentialsAsync(ILocator email, ILocator password, CancellationToken ct)
     {
         try
         {
-            await page.GetByLabel("Email").FillAsync(portal.Value.Email);
-            await page.GetByLabel("Password").FillAsync(portal.Value.Password);
+            await email.FillAsync(portal.Value.Email);
+            await password.FillAsync(portal.Value.Password);
         }
         catch (Exception e)
         {

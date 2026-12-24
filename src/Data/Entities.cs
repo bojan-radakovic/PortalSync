@@ -67,7 +67,10 @@ public sealed class PortalState
     public const int SingleId = 1;
 
     public int Id { get; init; } = SingleId;
+    /// <summary>Stays true after the breaker's pause ran out, until a save succeeds. See <see cref="IsPausedAt"/>.</summary>
     public bool IsPaused { get; set; }
     public DateTimeOffset? PausedUntil { get; set; }
     public int ConsecutiveLayoutFailures { get; set; }
+
+    public bool IsPausedAt(DateTimeOffset now) => IsPaused && (PausedUntil is null || PausedUntil > now);
 }

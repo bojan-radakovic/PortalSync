@@ -1,3 +1,4 @@
+using Data;
 using Data.Messaging;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
@@ -7,7 +8,8 @@ namespace Worker;
 
 /// <summary>Reads messages from the queue and hands them to <see cref="JobProcessor"/>.</summary>
 public sealed class JobConsumer(
-    IConnectionFactory factory, JobProcessor processor, IOptions<WorkerOptions> options, ILogger<JobConsumer> logger)
+    IConnectionFactory factory, JobProcessor processor, IServiceScopeFactory scopes, IOptions<WorkerOptions> options,
+    ILogger<JobConsumer> logger)
     : BackgroundService
 {
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
@@ -32,6 +34,7 @@ public sealed class JobConsumer(
         {
             try
             {
+                await WaitWhilePausedAsync(stopping);
                 await ConsumeAsync(stopping);
             }
             catch (Exception) when (stopping.IsCancellationRequested)
@@ -40,13 +43,36 @@ public sealed class JobConsumer(
             }
             catch (Exception e)
             {
-                logger.LogWarning("RabbitMQ is not available, trying again: {Error}", e.Message);
+                logger.LogWarning("Cannot take jobs from the queue, trying again: {Error}", e.Message);
                 await Task.Delay(RetryDelay, stopping);
             }
         }
     }
 
-    /// <summary>Handles messages until the worker stops. Throws when the consumer is lost.</summary>
+    /// <summary>Without a consumer, the messages wait in the queue.</summary>
+    private async Task WaitWhilePausedAsync(CancellationToken stopping)
+    {
+        for (var logged = false; ; logged = true)
+        {
+            await using (var scope = scopes.CreateAsyncScope())
+            {
+                var portal = await scope.ServiceProvider.GetRequiredService<PortalSyncDbContext>().GetPortalStateAsync(stopping);
+                if (!portal.IsPausedAt(DateTimeOffset.UtcNow))
+                {
+                    return;
+                }
+
+                if (!logged)
+                {
+                    logger.LogWarning("The portal is paused until {PausedUntil}", portal.PausedUntil?.ToString("u") ?? "it is resumed");
+                }
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(options.Value.PauseCheckSeconds), stopping);
+        }
+    }
+
+    /// <summary>Handles messages until the worker stops or the portal is paused. Throws when the consumer is lost.</summary>
     private async Task ConsumeAsync(CancellationToken stopping)
     {
         await using var connection = await factory.CreateConnectionAsync(stopping);
@@ -69,7 +95,9 @@ public sealed class JobConsumer(
         await channel.BasicQosAsync(prefetchSize: 0, prefetchCount: parallel, global: false, stopping);
 
         var consumer = new AsyncEventingBasicConsumer(channel);
-        consumer.ReceivedAsync += (_, message) => HandleAsync(channel, message, stopping);
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        consumer.ReceivedAsync += (_, message) => HandleAsync(channel, message, paused, cancelled.Task, stopping);
         consumer.UnregisteredAsync += (_, _) =>
         {
             lost.TrySetResult("the broker cancelled the consumer");
@@ -80,15 +108,20 @@ public sealed class JobConsumer(
 
         try
         {
-            var reason = await lost.Task.WaitAsync(stopping);
+            if (await Task.WhenAny(lost.Task, paused.Task).WaitAsync(stopping) == paused.Task)
+            {
+                await channel.BasicCancelAsync(tag, cancellationToken: stopping);
+                cancelled.TrySetResult();
+                await WaitForRunningJobsAsync(stopping);
+                return;
+            }
+
+            var reason = await lost.Task;
+            cancelled.TrySetResult();
             logger.LogWarning("The consumer was lost: {Reason}. Running jobs finish first", reason);
 
             // Otherwise a new consumer would add its jobs to the ones still running.
-            while (Volatile.Read(ref _running) > 0)
-            {
-                await Task.Delay(100, stopping);
-            }
-
+            await WaitForRunningJobsAsync(stopping);
             throw new InvalidOperationException($"The consumer was lost: {reason}");
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested)
@@ -103,14 +136,30 @@ public sealed class JobConsumer(
                 logger.LogWarning("The connection was lost while stopping: {Error}", e.Message);
             }
 
+            cancelled.TrySetResult();
             for (var i = 0; i < 200 && Volatile.Read(ref _running) > 0; i++)
             {
                 await Task.Delay(100, CancellationToken.None);
             }
         }
+        finally
+        {
+            cancelled.TrySetResult(); // whatever happened, no message handler may wait forever
+        }
     }
 
-    private async Task HandleAsync(IChannel channel, BasicDeliverEventArgs message, CancellationToken stopping)
+    private async Task WaitForRunningJobsAsync(CancellationToken stopping)
+    {
+        while (Volatile.Read(ref _running) > 0)
+        {
+            await Task.Delay(100, stopping);
+        }
+    }
+
+    /// <param name="paused">Set when a job was refused because the portal is paused.</param>
+    /// <param name="cancelled">Done when the consumer gets no more messages.</param>
+    private async Task HandleAsync(
+        IChannel channel, BasicDeliverEventArgs message, TaskCompletionSource paused, Task cancelled, CancellationToken stopping)
     {
         int running;
         lock (_counters)
@@ -122,6 +171,13 @@ public sealed class JobConsumer(
         try
         {
             var outcome = await GetOutcomeAsync(message, running, stopping);
+            if (outcome == MessageOutcome.Paused)
+            {
+                // Put the message back only then, or the broker would deliver it here again at once.
+                paused.TrySetResult();
+                await cancelled;
+            }
+
             await AnswerAsync(channel, message.DeliveryTag, outcome);
         }
         catch (Exception e)
@@ -149,7 +205,7 @@ public sealed class JobConsumer(
 
         logger.LogInformation("Received job {JobId}, {Running} running", jobId, running);
 
-        // Try again here and not through the queue: the broker limits how often a message can return.
+        // Try again here and not through the queue, where the message would come back at once.
         for (var retried = message.Redelivered; ; retried = true)
         {
             var outcome = await processor.ProcessAsync(jobId, retried, stopping);

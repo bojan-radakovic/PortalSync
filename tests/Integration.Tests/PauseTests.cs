@@ -1,0 +1,186 @@
+using Data;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
+
+namespace Integration.Tests;
+
+/// <summary>Changed pages, the circuit breaker and the kill switch.</summary>
+[Collection(InfrastructureCollection.Name)]
+public sealed class PauseTests(Infrastructure infrastructure)
+{
+    private static readonly string[] Fast =
+        ["--Worker:PageTimeoutSeconds=1", "--Worker:PauseCheckSeconds=1", "--Worker:RetryDelaySeconds=0.1"];
+
+    [Fact]
+    public async Task Changed_form_pauses_the_portal_and_the_run_can_be_finished_later()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:LayoutVersion=2");
+        var runId = await system.CreateRunAsync(new { count = 50 });
+        await system.StartWorkerAsync(Fast);
+        await TestSystem.WaitAsync(async () => (await system.GetPortalAsync()).IsPaused, "the pause");
+        await Task.Delay(2000); // jobs that had already started may still fail
+
+        var run = await system.GetRunAsync(runId);
+        Assert.InRange(run.FailedJobs.Count, 3, 5); // the third failure pauses, two more may be running
+        Assert.Equal(50 - run.FailedJobs.Count, run.Counts[JobStatus.Pending]);
+        Assert.All(run.FailedJobs, job =>
+        {
+            Assert.Equal(ErrorType.LayoutChanged, job.ErrorType);
+            Assert.Contains("Order number", job.LastError);
+            Assert.True(File.Exists(job.TracePath));
+        });
+
+        await system.SetChaosAsync(new { layoutVersion = 1 });
+        var portal = await system.PostPortalAsync("resume");
+        Assert.Equal((false, null, 0), (portal.IsPaused, portal.PausedUntil, portal.ConsecutiveLayoutFailures));
+        await WaitForStatusAsync(system, runId, "CompletedWithErrors");
+
+        foreach (var job in run.FailedJobs)
+        {
+            await system.RetryAsync(job.Id);
+        }
+
+        await WaitForStatusAsync(system, runId, "Completed");
+        Assert.All(system.PortalOrders.StoredSaves(), order => Assert.Equal(1, order.Value));
+    }
+
+    [Fact]
+    public async Task After_a_pause_one_job_at_a_time_tests_the_portal()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:LayoutVersion=2");
+        var runId = await system.CreateRunAsync(new { count = 40 });
+        await system.StartWorkerAsync([.. Fast, "--Worker:LayoutPauseSeconds=3"]);
+        await TestSystem.WaitAsync(async () => (await system.GetPortalAsync()).IsPaused, "the pause");
+        await Task.Delay(1500);
+        var failed = (await system.GetRunAsync(runId)).FailedJobs.Count;
+
+        for (var trial = 1; trial <= 2; trial++)
+        {
+            await TestSystem.WaitAsync(
+                async () => (await system.GetRunAsync(runId)).FailedJobs.Count > failed, $"trial {trial}");
+            await Task.Delay(1000); // a second job would fail in this time too
+            Assert.Equal(++failed, (await system.GetRunAsync(runId)).FailedJobs.Count);
+        }
+
+        // The form is back: the next trial ends the pause without any help.
+        await system.SetChaosAsync(new { layoutVersion = 1 });
+        await WaitForStatusAsync(system, runId, "CompletedWithErrors");
+        Assert.InRange((await system.GetRunAsync(runId)).FailedJobs.Count, failed, failed + 1);
+        Assert.Equal(0, (await system.GetPortalAsync()).ConsecutiveLayoutFailures);
+    }
+
+    [Fact]
+    public async Task Pause_made_by_hand_holds_the_jobs_until_a_resume()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=200");
+        var runId = await system.CreateRunAsync(new { count = 20 });
+        await system.StartWorkerAsync([.. Fast, "--Worker:SweepSeconds=1", "--Worker:StuckAfterSeconds=1"]);
+        await system.WaitForHandledAsync(1);
+
+        var portal = await system.PostPortalAsync("pause");
+        Assert.Equal((true, null), (portal.IsPaused, portal.PausedUntil));
+        await TestSystem.WaitAsync(async () => await system.CountConsumersAsync() == 0, "the consumer to stop");
+        var before = await system.GetRunAsync(runId);
+        Assert.False(before.Counts.ContainsKey(JobStatus.InProgress)); // started jobs were finished
+        var waiting = await system.CountMessagesAsync();
+
+        await Task.Delay(3000);
+        Assert.Equal(before.Counts, (await system.GetRunAsync(runId)).Counts);
+        Assert.Equal(waiting, await system.CountMessagesAsync()); // the sweeper rests too
+
+        await system.PostPortalAsync("resume");
+        await WaitForStatusAsync(system, runId, "Completed");
+        Assert.All(system.PortalOrders.StoredSaves(), order => Assert.Equal(1, order.Value));
+    }
+
+    [Fact]
+    public async Task Slow_portal_is_never_a_changed_form()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=1500");
+        var runId = await system.CreateRunAsync(new { count = 6 });
+        await system.StartWorkerAsync(Fast);
+        await system.WaitForHandledAsync(6);
+
+        Assert.All((await system.GetRunAsync(runId)).FailedJobs, job => Assert.Equal(ErrorType.Transient, job.ErrorType));
+        var portal = await system.GetPortalAsync();
+        Assert.Equal((false, 0), (portal.IsPaused, portal.ConsecutiveLayoutFailures));
+    }
+
+    [Theory]
+    [InlineData("page-orders", ErrorType.Transient, true)] // the marker is there, the rest is on its way
+    [InlineData("page-orders", ErrorType.LayoutChanged, false)]
+    [InlineData("page-login", ErrorType.LayoutChanged, false)] // the login form can change too
+    public async Task Half_a_page_is_slow_and_a_whole_page_without_its_controls_has_changed(
+        string marker, ErrorType expected, bool stalls)
+    {
+        await using var portal = WebApplication.Create(["--urls=http://127.0.0.1:0"]);
+        portal.MapFallback(async context =>
+        {
+            context.Response.ContentType = "text/html";
+            await context.Response.WriteAsync($"<body><main data-testid='{marker}'>");
+            await context.Response.Body.FlushAsync();
+            if (stalls)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(30), context.RequestAborted);
+            }
+        });
+        await portal.StartAsync();
+
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        var runId = await system.CreateRunAsync(new { orders = new[] { new { orderNumber = "ORD-0001", targetStatus = "Shipped" } } });
+        await system.StartWorkerAsync([.. Fast, $"--Portal:BaseUrl={portal.Urls.Single()}"]);
+        await system.WaitForHandledAsync(1);
+
+        Assert.Equal(expected, Assert.Single((await system.GetRunAsync(runId)).FailedJobs).ErrorType);
+        Assert.Equal(
+            expected == ErrorType.LayoutChanged ? 1 : 0, (await system.GetPortalAsync()).ConsecutiveLayoutFailures);
+    }
+
+    [Fact]
+    public async Task Breaker_counts_pauses_and_respects_a_pause_made_by_hand()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        var later = JobClaims.EndOfClaim(TimeSpan.FromMinutes(5));
+
+        Assert.False(await FailAsync());
+        Assert.False(await FailAsync());
+        await SaveAsync(trial: null);
+        Assert.Equal(0, (await system.GetPortalAsync()).ConsecutiveLayoutFailures); // a save starts the count again
+
+        // Parallel failures are all counted.
+        Assert.Contains(true, await Task.WhenAll(FailAsync(), FailAsync(), FailAsync()));
+        var portal = await system.GetPortalAsync();
+        Assert.Equal((true, later, 3), (portal.IsPaused, portal.PausedUntil, portal.ConsecutiveLayoutFailures));
+        await SaveAsync(trial: null); // of a job that had started before the pause
+        Assert.True((await system.GetPortalAsync()).IsPaused);
+
+        await system.PostPortalAsync("pause");
+        Assert.False(await FailAsync());
+        portal = await system.GetPortalAsync();
+        Assert.Equal((true, null), (portal.IsPaused, portal.PausedUntil)); // not shortened to 5 minutes
+
+        // The breaker's pause ran out: one trial wins, and only that one can end the pause.
+        await system.PostPortalAsync("resume");
+        await Task.WhenAll(FailAsync(), FailAsync(), FailAsync());
+        await system.QueryAsync(db => db.PortalStates.ExecuteUpdateAsync(
+            set => set.SetProperty(s => s.PausedUntil, DateTimeOffset.UtcNow.AddSeconds(-1))));
+        var trials = Enumerable.Range(1, 5).Select(i => later.AddSeconds(i)).ToList();
+        var won = await Task.WhenAll(trials.Select(until => system.QueryAsync(db => db.TryStartTrialAsync(until))));
+        var trial = trials[Array.IndexOf(won, Assert.Single(won, w => w))];
+        await SaveAsync(trial.AddSeconds(10));
+        Assert.True((await system.GetPortalAsync()).IsPaused);
+        await SaveAsync(trial);
+        Assert.False((await system.GetPortalAsync()).IsPaused);
+
+        Task<bool> FailAsync() => system.QueryAsync(db => db.RecordLayoutFailureAsync(3, later));
+        Task SaveAsync(DateTimeOffset? trial) => system.QueryAsync(async db =>
+        {
+            await db.RecordSaveAsync(trial);
+            return true;
+        });
+    }
+
+    private static Task WaitForStatusAsync(TestSystem system, Guid runId, string status) =>
+        TestSystem.WaitAsync(async () => (await system.GetRunAsync(runId)).Status == status, $"the run to be {status}");
+}

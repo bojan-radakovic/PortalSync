@@ -108,6 +108,7 @@ A deliberately simple portal that behaves like a real third-party system.
   `ClaimedUntil`, sets `LastPublishedAt`, and then republishes it. `SaveAttemptedAt` is kept,
   because an earlier save may have worked. Any other status returns 409, an unknown job 404, and
   a failed publish 503.
+- `GET /portal` — whether the portal is paused, until when, and how many layout failures in a row.
 - `POST /portal/pause` and `POST /portal/resume` — manual kill switch. Resume clears
   `IsPaused`, `PausedUntil` and `ConsecutiveLayoutFailures`. It does not retry failed jobs.
 - Applies the database migrations at startup.
@@ -122,7 +123,7 @@ A deliberately simple portal that behaves like a real third-party system.
   prefetch is. No separate semaphore is needed.
 - One browser per worker process, a new browser context per attempt.
 - While the portal is paused, the worker cancels its consumer and checks `PortalState`
-  every few seconds, then subscribes again when the pause ends. Messages wait in the queue,
+  every few seconds (`Worker:PauseCheckSeconds`, default 3), then subscribes again when the pause ends. Messages wait in the queue,
   so no delayed requeue is needed. A job already in progress finishes. A message delivered
   but not yet claimed goes back to the queue after the consumer is cancelled.
 - When the connection, the channel or the consumer is lost, the worker lets running jobs
@@ -172,14 +173,15 @@ claim. A job that hits the limit fails as `Transient`.
 | Type | How it is recognised | What happens |
 | --- | --- | --- |
 | `Transient` | Network error, HTTP 5xx, a timeout before any page marker appears, or a crashed browser or Playwright driver | Retry, then `Failed` |
-| `LayoutChanged` | Page returned 200 and the marker of the expected page is present, but an expected label or button is missing | No retry, counts toward the circuit breaker |
+| `LayoutChanged` | Page returned 200 and the marker of the expected page is present, but an expected label, button or link is missing. The login form counts too | No retry, counts toward the circuit breaker |
 | `OrderNotFound` | The orders page says the order does not exist | No retry |
 | `SessionError` | Login form appears again after a refresh, or the login is rejected | No retry |
 | `Unexpected` | Anything else | No retry |
 
 - Playwright reports a missing control as a timeout and does not throw on HTTP 5xx, so check
   the response status, then the login marker, then the expected page marker, and only then
-  look for controls.
+  look for controls. The marker can arrive before the rest of the page, so also wait for the
+  whole document. Otherwise a slow page looks like a changed one.
 - Retries use exponential backoff and jitter through a resilience pipeline: 3 attempts in
   total (`MaxRetryAttempts = 2`). Every retry starts again from step 3, never from the Save
   click, so an ambiguous save is checked before it is repeated.
@@ -188,9 +190,13 @@ claim. A job that hits the limit fails as `Transient`.
 - Every final failure marks the job `Failed` with its `ErrorType` and `LastError`, then
   rejects the message without requeue so it goes to the dead-letter queue.
 - Circuit breaker: each `LayoutChanged` atomically increases `ConsecutiveLayoutFailures` and
-  each successful save resets it. At 3 or more, the portal is paused for 5 minutes with a
-  clear error in the log. The counter is not reset when the pause expires, so if the form is
-  still broken, the next layout failure pauses the portal again.
+  each successful save resets it. At 3 or more, the portal is paused for 5 minutes
+  (`Worker:LayoutPauseSeconds`) with a clear error in the log. It never changes a pause made by
+  hand, which has no end.
+- When that pause expires, one job at a time tests the portal while the others keep waiting. A
+  save ends the pause, a layout failure starts it again, and after any other result the next job
+  is the test. The test is a pause that ends with the claim of the job, so a crashed worker
+  cannot block it.
 
 #### Recovery
 
@@ -201,8 +207,7 @@ only while the portal is not paused and picks jobs whose `LastPublishedAt` is ol
 - `Pending` (the Api stopped between the database write and the publish), or
 - `InProgress` with an expired `ClaimedUntil` (a worker crashed).
 
-It looks every `Worker:SweepSeconds` (default 60) and at up to 100 jobs at a time. The pause check
-comes with the pause itself in phase 3b.
+It looks every `Worker:SweepSeconds` (default 60) and at up to 100 jobs at a time.
 
 For each one it first sets `LastPublishedAt` with an atomic update that repeats these
 conditions, and publishes only if the row changed.
@@ -279,7 +284,7 @@ idempotent; it would not be enough for actions such as payments. The README must
 fail, so a run of 50 has roughly a one in three chance of at least one failed job.
 
 ### Phase 3b — changed form and circuit breaker
-- Layout-changed handling, circuit breaker, pause and resume endpoints.
+- Layout-changed handling, circuit breaker, pause, resume and state endpoints.
 - Accept:
   - `LayoutVersion=2`: the first jobs fail as `LayoutChanged` with a trace file, the portal
     pauses, and the remaining jobs stay `Pending`.

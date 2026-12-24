@@ -16,7 +16,7 @@ playwright=$(sed -n 's/.*"Microsoft.Playwright" Version="\([^"]*\)".*/\1/p' src/
 [ -n "$playwright" ] || { echo "No Microsoft.Playwright version in src/Worker/Worker.csproj." >&2; exit 2; }
 image="mcr.microsoft.com/playwright/dotnet:v$playwright-noble"
 
-groups="failures retries rest" # see scripts/test.sh
+groups="failures retries pauses rest" # see scripts/test.sh
 id="portalsync-check-$$"
 logs=$(mktemp -d)
 cleanup() {

@@ -41,6 +41,11 @@ public sealed class JobSweeper(
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<PortalSyncDbContext>();
+        if ((await db.GetPortalStateAsync(ct)).IsPausedAt(DateTimeOffset.UtcNow))
+        {
+            return; // jobs are supposed to wait now
+        }
+
         var publishedBefore = DateTimeOffset.UtcNow.AddSeconds(-options.Value.StuckAfterSeconds);
 
         var jobIds = await db.Jobs.Stuck(publishedBefore)

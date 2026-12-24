@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tests: [failures, retries, rest]
+        tests: [failures, retries, pauses, rest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

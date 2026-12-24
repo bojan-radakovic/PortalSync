@@ -122,6 +122,15 @@ public sealed class TestSystem : IAsyncDisposable
         return response.StatusCode;
     }
 
+    public async Task<PortalDetails> GetPortalAsync() => (await Api.GetFromJsonAsync<PortalDetails>("/portal", Json))!;
+
+    public async Task<PortalDetails> PostPortalAsync(string action)
+    {
+        using var response = await Api.PostAsync($"/portal/{action}", null);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<PortalDetails>(Json))!;
+    }
+
     public async Task SetChaosAsync(object settings)
     {
         using var response = await Api.PostAsJsonAsync($"{_portal.Urls.Single()}/chaos", settings);
@@ -148,6 +157,8 @@ public sealed class TestSystem : IAsyncDisposable
         WithChannelAsync(channel => channel.MessageCountAsync(JobTopology.DeadLetterQueue));
 
     public Task<uint> DeleteQueueAsync() => WithChannelAsync(channel => channel.QueueDeleteAsync(JobTopology.Queue));
+
+    public Task<uint> CountMessagesAsync() => WithChannelAsync(channel => channel.MessageCountAsync(JobTopology.Queue));
 
     public Task<uint> CountConsumersAsync() => WithChannelAsync(async channel =>
     {
