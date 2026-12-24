@@ -20,7 +20,7 @@ public static class PortalErrors
         PlaywrightException p when p.Message.Contains("net::ERR_")
             || p.Message.Contains("has been closed")
             || p.Message.Contains("Process exited")
-            || p.Message.Contains("Failed to create browser context") // while the browser is dying
+            || p.Message.Contains("Protocol error (Target.") // a dying browser cannot open a context or a tab
             || p.Message.Contains("crashed") => ErrorType.Transient,
         _ => ErrorType.Unexpected
     };

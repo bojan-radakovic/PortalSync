@@ -10,6 +10,7 @@ public sealed class PortalErrorsTests
     [InlineData("Locator.FillAsync: Target page, context or browser has been closed", ErrorType.Transient)]
     [InlineData("BrowserType.LaunchAsync: Process exited", ErrorType.Transient)]
     [InlineData("Browser.NewContextAsync: Protocol error (Target.createBrowserContext): Failed to create browser context.", ErrorType.Transient)]
+    [InlineData("BrowserContext.NewPageAsync: Protocol error (Target.createTarget): Not supported", ErrorType.Transient)]
     [InlineData("Page.GotoAsync: Page crashed", ErrorType.Transient)]
     [InlineData("Locator.ClickAsync: strict mode violation: locator resolved to 2 elements", ErrorType.Unexpected)]
     public void Playwright_errors_are_told_apart_by_message(string message, ErrorType expected) =>
