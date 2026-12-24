@@ -10,7 +10,7 @@ public enum OrderStatus
     Cancelled
 }
 
-public sealed record Order(string Number, OrderStatus Status, string? ConfirmationId);
+public sealed record Order(string Number, OrderStatus Status);
 
 /// <summary>Orders kept in memory. One lock guards everything, so each save is atomic.</summary>
 public sealed class OrderStore
@@ -20,11 +20,12 @@ public sealed class OrderStore
         public Order Order = order;
         public int Attempts;
         public int StoredSaves;
+        public readonly HashSet<string> ConfirmationIds = [];
     }
 
     private readonly Lock _lock = new();
     private readonly Dictionary<string, Entry> _entries = Enumerable.Range(1, 200)
-        .Select(i => new Order($"ORD-{i:D4}", (OrderStatus)((i - 1) % 4), null))
+        .Select(i => new Order($"ORD-{i:D4}", (OrderStatus)((i - 1) % 4)))
         .ToDictionary(o => o.Number, o => new Entry(o), StringComparer.OrdinalIgnoreCase);
 
     public Order? Find(string number)
@@ -55,10 +56,20 @@ public sealed class OrderStore
             }
 
             var confirmationId = $"CNF-{Guid.NewGuid():N}"[..16].ToUpperInvariant();
-            entry.Order = entry.Order with { Status = status, ConfirmationId = confirmationId };
+            entry.Order = entry.Order with { Status = status };
+            entry.ConfirmationIds.Add(confirmationId);
             entry.StoredSaves++;
 
             return fails ? null : confirmationId;
+        }
+    }
+
+    /// <summary>Every id ever issued stays valid, so a later save cannot hide an earlier one.</summary>
+    public bool HasConfirmation(string number, string confirmationId)
+    {
+        lock (_lock)
+        {
+            return _entries.GetValueOrDefault(number)?.ConfirmationIds.Contains(confirmationId) ?? false;
         }
     }
 
