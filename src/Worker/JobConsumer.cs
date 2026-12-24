@@ -12,6 +12,7 @@ public sealed class JobConsumer(
 {
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
 
+    private readonly Lock _counters = new();
     private int _running;
     private int _handled;
 
@@ -73,8 +74,13 @@ public sealed class JobConsumer(
 
     private async Task HandleAsync(IChannel channel, BasicDeliverEventArgs message, CancellationToken stopping)
     {
-        var running = Interlocked.Increment(ref _running);
-        PeakRunning = Math.Max(PeakRunning, running);
+        int running;
+        lock (_counters)
+        {
+            running = ++_running;
+            PeakRunning = Math.Max(PeakRunning, running);
+        }
+
         try
         {
             var outcome = await GetOutcomeAsync(message, running, stopping);
@@ -87,8 +93,11 @@ public sealed class JobConsumer(
         }
         finally
         {
-            Interlocked.Decrement(ref _running);
-            Interlocked.Increment(ref _handled);
+            lock (_counters)
+            {
+                _running--;
+                _handled++;
+            }
         }
     }
 
