@@ -199,7 +199,7 @@ public sealed class FailureTests(Infrastructure infrastructure)
         await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
         await system.WaitForHandledAsync(1);
 
-        for (var i = 0; i < 10; i++)
+        for (var i = 0; i < 30; i++) // the browser dies at a different moment each time
         {
             var closing = (await system.Browsers.GetAsync(CancellationToken.None)).CloseAsync();
             try

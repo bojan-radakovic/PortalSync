@@ -54,26 +54,30 @@ public sealed class PortalSession(
 
     private async Task<IBrowserContext> RestoreContextAsync(CancellationToken ct)
     {
-        if (File.Exists(_statePath))
+        var browser = await browsers.GetAsync(ct);
+        if (!File.Exists(_statePath))
         {
-            try
-            {
-                return await NewContextAsync(_statePath, ct);
-            }
-            catch (Exception e) when (!ct.IsCancellationRequested && PortalErrors.Classify(e) != ErrorType.Transient)
-            {
-                // A crashed browser says nothing about the session, so that error goes on to the retry.
-                // Only the type: the message can quote the file, and the file holds cookies.
-                logger.LogWarning("The saved session cannot be used ({Error}), a new login follows", e.GetType().Name);
-            }
+            return await NewContextAsync(browser, statePath: null);
         }
 
-        return await NewContextAsync(statePath: null, ct);
+        try
+        {
+            return await NewContextAsync(browser, _statePath);
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested)
+        {
+            // In the same browser: if that one died, this fails too and the job is tried again. A new
+            // browser would open without the session, although nothing is wrong with it.
+            var context = await NewContextAsync(browser, statePath: null);
+            // Only the type: the message can quote the file, and the file holds cookies.
+            logger.LogWarning("The saved session cannot be used ({Error}), a new login follows", e.GetType().Name);
+            return context;
+        }
     }
 
     private async Task LogInAsync(CancellationToken ct)
     {
-        await using var context = await NewContextAsync(statePath: null, ct);
+        await using var context = await NewContextAsync(await browsers.GetAsync(ct), statePath: null);
         await using var cancellation = context.CloseOn(ct);
 
         var page = await context.NewPageAsync(ct);
@@ -133,9 +137,8 @@ public sealed class PortalSession(
         }
     }
 
-    private async Task<IBrowserContext> NewContextAsync(string? statePath, CancellationToken ct)
+    private async Task<IBrowserContext> NewContextAsync(IBrowser browser, string? statePath)
     {
-        var browser = await browsers.GetAsync(ct);
         var context = await browser.NewContextAsync(new() { BaseURL = portal.Value.BaseUrl, StorageStatePath = statePath });
         context.SetDefaultTimeout(worker.Value.PageTimeoutSeconds * 1000);
         return context;

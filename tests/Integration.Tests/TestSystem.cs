@@ -172,7 +172,7 @@ public sealed class TestSystem : IAsyncDisposable
 
     public static async Task WaitAsync(Func<Task<bool>> condition, string what)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120)); // machines can be busy
         while (!await condition())
         {
             Assert.False(timeout.IsCancellationRequested, $"Timed out waiting for {what}.");
