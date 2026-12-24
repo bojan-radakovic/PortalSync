@@ -19,6 +19,7 @@ readable, and ask before adding any dependency not listed here.
 - `Microsoft.Extensions.Resilience` (Polly-based) for retries
 - `Microsoft.AspNetCore.OpenApi` for the API document, `Swashbuckle.AspNetCore.SwaggerUI`
   for the UI only
+- `Microsoft.EntityFrameworkCore.Design` and the `dotnet-ef` tool, only to create migrations
 - xUnit for tests; `Testcontainers.PostgreSql` and `Testcontainers.RabbitMq` for
   integration tests
 - Docker Compose for local runs, GitHub Actions for CI
@@ -94,9 +95,9 @@ A deliberately simple portal that behaves like a real third-party system.
 
 ### Api
 
-- `POST /runs` — body is a list of `{ orderNumber, targetStatus }` (or `{ count }`, 1–200,
-  to pick random orders from the seeded range with random target statuses). Rejects an
-  unknown status or the same order twice in one request with 400. Creates the run and its
+- `POST /runs` — body is `{ orders: [{ orderNumber, targetStatus }] }` or `{ count }` (1–200,
+  to pick random orders from the seeded range with random target statuses). Rejects a
+  missing or unknown status or the same order twice in one request with 400. Creates the run and its
   jobs in one transaction, with `LastPublishedAt` already set, then publishes one persistent
   message per job with `MessageId = JobId`. The Api does not touch the job rows after
   publishing, because a worker may already be updating them.
@@ -228,6 +229,7 @@ idempotent; it would not be enough for actions such as payments. The README must
 - Accept: log in, search an order, change its status and see a confirmation id.
 
 ### Phase 2 — happy path and duplicate prevention
+- GitHub Actions: build and test on every pull request, extended as tests are added.
 - Data project with migrations, Api `POST /runs` and `GET /runs/{id}`.
 - Worker happy path: claim, storage state, check before acting, update, confirmation.
 - Integration tests against real RabbitMQ and PostgreSQL containers and VendorPortal on a
@@ -268,8 +270,7 @@ fail, so a run of 50 has roughly a one in three chance of at least one failed jo
 - Unit tests: error classification, backoff settings, circuit breaker decisions. Write them
   with the code in phases 2 and 3; this phase fills the gaps.
 - E2E test: start VendorPortal on a real port and run the login + update flow with Playwright.
-- GitHub Actions: build, unit, integration and E2E tests with Chromium installed
-  (`pwsh <test project bin folder>/playwright.ps1 install --with-deps chromium`), and upload
+- GitHub Actions (started in phase 2): add the unit and E2E tests, and upload
   traces as artifacts with short retention when a test fails. CI uses test credentials only.
 - Worker Docker image based on `mcr.microsoft.com/playwright/dotnet:v<version>-noble`, which
   ships the .NET 10 SDK, Chromium and its OS dependencies. The version must match the
