@@ -57,6 +57,12 @@ public sealed class SystemTests : IAsyncLifetime
             Assert.True(File.Exists(trace), $"{trace} is missing.");
         });
 
+        // The page and the files behind it: the Api must be allowed to read what the worker wrote.
+        Assert.Contains("<title>PortalSync</title>", await _api.GetStringAsync("/"));
+        var files = $"/jobs/{failed[0].GetProperty("id").GetString()}";
+        Assert.NotEmpty(await _api.GetByteArrayAsync($"{files}/trace"));
+        Assert.NotEmpty(await _api.GetByteArrayAsync($"{files}/screenshot"));
+
         await SetLayoutAsync(1);
         await PostAsync(_api, "/portal/resume");
         run = await WaitForRunAsync(runId, r => Status(r) != "Running");
