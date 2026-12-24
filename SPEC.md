@@ -108,10 +108,20 @@ A deliberately simple portal that behaves like a real third-party system.
   `ClaimedUntil`, sets `LastPublishedAt`, and then republishes it. `SaveAttemptedAt` is kept,
   because an earlier save may have worked. Any other status returns 409, an unknown job 404, and
   a failed publish 503.
+- `GET /runs` — the 20 newest runs with their status and counts.
+- `GET /jobs` — jobs, newest first, in pages. `search` finds a part of an order number, a
+  confirmation id or a job id; `status` and `runId` narrow the list. `%` and `_` are plain text.
+- `GET /jobs/{id}` — everything about one job. `GET /jobs/{id}/trace` and `/screenshot` send the
+  files of a failed job. Their path is built from ids, never from text of a caller.
+- `/demo/chaos` — passes the chaos settings on to the fake portal. Exists only when
+  `Demo:PortalUrl` is set, because a real portal has nothing like it.
 - `GET /portal` — whether the portal is paused, until when, and how many layout failures in a row.
 - `POST /portal/pause` and `POST /portal/resume` — manual kill switch. Resume clears
   `IsPaused`, `PausedUntil` and `ConsecutiveLayoutFailures`. It does not retry failed jobs.
 - Applies the database migrations at startup.
+- Serves the page at `/`: plain HTML, CSS and JavaScript without a build step or packages. It
+  shows the runs, the jobs with search and details, the pause, and buttons for the chaos scenarios.
+  It asks the Api once a second, and shows text from the server only as text.
 
 ### Worker
 
@@ -316,9 +326,13 @@ fail, so a run of 50 has roughly a one in three chance of at least one failed jo
   production (Service Bus with dead-letter queues and duplicate detection, Key Vault with
   managed identity, Azure Monitor via OpenTelemetry, Container Apps).
 
+### Phase 5a — page
+- The page and the endpoints it needs, as described under Api. No migration: ids are UUIDv7, so
+  they already sort by time.
+- Integration tests click through a changed form, its trace, the resume and a retry.
+
 ## Out of scope
 
-- A front end for the Api (Swagger UI is enough).
 - Authentication on the Api and on the portal's `/chaos` endpoints. Run locally only.
 - More than one target portal.
 - Ordering between runs: if two active runs change the same order, the last save wins.

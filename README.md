@@ -57,11 +57,14 @@ The first start downloads and builds the images, which takes a few minutes. Afte
 
 | | |
 | --- | --- |
-| Api, with a page to try it | http://localhost:5081/swagger |
+| PortalSync: runs, jobs, search, traces | http://localhost:5081 |
+| The Api behind it | http://localhost:5081/swagger |
 | Vendor portal | http://localhost:5080, log in with `PORTAL_EMAIL` and `PORTAL_PASSWORD` |
 | RabbitMQ | http://localhost:15672, user `portalsync`, password `RABBITMQ_PASSWORD` |
 
-Start a run of 50 random changes:
+On the page you can start a run, watch it, search all jobs, open a failed one with its screenshot and
+trace, and make the portal misbehave. Everything below works there too. With commands, start a run of
+50 random changes like this:
 
 ```bash
 curl -X POST localhost:5081/runs -H 'Content-Type: application/json' -d '{"count": 50}'
@@ -80,8 +83,8 @@ On Linux, set `WORKER_USER` in `.env` as described there, or only root can open 
 
 ## Break it
 
-Settings of the portal change while it runs. Every scenario starts a run as above, and this returns
-the portal to normal:
+The buttons under "Portal behaviour" on the page switch between most of these. With commands, every
+scenario starts a run as above, and this returns the portal to normal:
 
 ```bash
 curl -X POST localhost:5080/chaos -H 'Content-Type: application/json' -d '{"failFirstSaves": 0, "failureMode": "BeforeSave", "delayMs": 0, "layoutVersion": 1}'
@@ -194,7 +197,10 @@ No order is saved twice.
   one request.
 - **No outbox.** If the Api stops between storing and publishing, the sweeper repairs that within
   minutes. For this load that is simpler, and good enough.
-- **No login on the Api or on `/chaos`.** All ports are open on this computer only. Do not publish them.
+- **No login on the page, the Api or `/chaos`.** All ports are open on this computer only. Do not
+  publish them: the page also gives out traces, which can contain sessions.
+- **The page asks once a second.** Pushing changes to it would save little here and needs a connection
+  to look after.
 
 ## Tests
 
