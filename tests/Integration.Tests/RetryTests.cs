@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -46,6 +47,38 @@ public sealed class RetryTests(Infrastructure infrastructure)
         Assert.Equal("Completed", run.Status);
         Assert.All(system.PortalOrders.StoredSaves(), order => Assert.Equal(1, order.Value));
         Assert.InRange(system.Session.Logins, 2, 1 + (int)(watch.Elapsed.TotalSeconds / 6));
+    }
+
+    [Fact]
+    public async Task Jobs_that_keep_failing_leave_a_trace_and_can_be_retried()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:FailFirstSaves=3");
+        var run = await RunAsync(system);
+
+        Assert.Equal("CompletedWithErrors", run.Status);
+        Assert.False(run.Counts.ContainsKey(JobStatus.Succeeded)); // every job that needed a change failed
+        Assert.All(run.FailedJobs, job =>
+        {
+            Assert.Equal(ErrorType.Transient, job.ErrorType);
+            Assert.True(File.Exists(job.TracePath));
+        });
+        Assert.Equal(2 * run.FailedJobs.Count, system.TraceFiles().Count); // with a screenshot each
+        await TestSystem.WaitAsync(
+            async () => await system.CountDeadLettersAsync() == run.FailedJobs.Count, "the dead letters");
+
+        await system.SetChaosAsync(new { failFirstSaves = 0 });
+        var failed = run.FailedJobs[0];
+        var answers = await Task.WhenAll(system.RetryAsync(failed.Id), system.RetryAsync(failed.Id));
+        Assert.Equal([HttpStatusCode.Accepted, HttpStatusCode.Conflict], answers.Order());
+        await system.WaitForHandledAsync(51);
+
+        var job = await system.QueryAsync(db => db.Jobs.SingleAsync(j => j.Id == failed.Id));
+        Assert.Equal((JobStatus.Succeeded, 1), (job.Status, job.Attempts));
+        Assert.Equal((null, null, null), (job.ErrorType, job.LastError, job.TracePath));
+        Assert.DoesNotContain(system.TraceFiles(), file => file.Contains($"{failed.Id}"));
+
+        Assert.Equal(HttpStatusCode.Conflict, await system.RetryAsync(failed.Id));
+        Assert.Equal(HttpStatusCode.NotFound, await system.RetryAsync(Guid.NewGuid()));
     }
 
     private static async Task<Api.RunDetails> RunAsync(TestSystem system)

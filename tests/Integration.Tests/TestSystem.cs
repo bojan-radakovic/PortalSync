@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -113,6 +114,18 @@ public sealed class TestSystem : IAsyncDisposable
         using var response = await Api.PostAsJsonAsync("/runs", request, Json);
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         return (await response.Content.ReadFromJsonAsync<RunCreated>(Json))!.Id;
+    }
+
+    public async Task<HttpStatusCode> RetryAsync(Guid jobId)
+    {
+        using var response = await Api.PostAsync($"/jobs/{jobId}/retry", null);
+        return response.StatusCode;
+    }
+
+    public async Task SetChaosAsync(object settings)
+    {
+        using var response = await Api.PostAsJsonAsync($"{_portal.Urls.Single()}/chaos", settings);
+        response.EnsureSuccessStatusCode();
     }
 
     public async Task<RunDetails> GetRunAsync(Guid id) => (await Api.GetFromJsonAsync<RunDetails>($"/runs/{id}", Json))!;
