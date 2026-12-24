@@ -108,33 +108,50 @@ public sealed class PauseTests(Infrastructure infrastructure)
     }
 
     [Theory]
-    [InlineData("page-orders", ErrorType.Transient, true)] // the marker is there, the rest is on its way
-    [InlineData("page-orders", ErrorType.LayoutChanged, false)]
-    [InlineData("page-login", ErrorType.LayoutChanged, false)] // the login form can change too
-    public async Task Half_a_page_is_slow_and_a_whole_page_without_its_controls_has_changed(
-        string marker, ErrorType expected, bool stalls)
+    [InlineData("page-orders")]
+    [InlineData("page-login")] // the login form can change too
+    public async Task Page_without_its_controls_has_changed(string marker)
     {
         await using var portal = WebApplication.Create(["--urls=http://127.0.0.1:0"]);
-        portal.MapFallback(async context =>
+        portal.MapFallback(() => Results.Content($"<body data-testid='{marker}'></body>", "text/html"));
+        await AssertFailureAsync(portal, ErrorType.LayoutChanged, layoutFailures: 1);
+    }
+
+    [Fact]
+    public async Task Half_a_page_after_a_click_is_slow_and_not_changed()
+    {
+        await using var portal = WebApplication.Create(["--urls=http://127.0.0.1:0"]);
+        portal.MapGet("/orders", async (HttpContext context, string? number) =>
         {
             context.Response.ContentType = "text/html";
-            await context.Response.WriteAsync($"<body><main data-testid='{marker}'>");
-            await context.Response.Body.FlushAsync();
-            if (stalls)
+            if (number is null)
             {
-                await Task.Delay(TimeSpan.FromSeconds(30), context.RequestAborted);
+                await context.Response.WriteAsync("""
+                    <body data-testid="page-orders">
+                      <form><label>Order number <input name="number"></label><button>Search</button></form>
+                    </body>
+                    """);
+                return;
             }
-        });
-        await portal.StartAsync();
 
+            // The marker is there, the Edit link is still on its way.
+            await context.Response.WriteAsync("""<body><span data-testid="order-status">New</span>""");
+            await context.Response.Body.FlushAsync();
+            await Task.Delay(TimeSpan.FromSeconds(30), context.RequestAborted);
+        });
+        await AssertFailureAsync(portal, ErrorType.Transient, layoutFailures: 0);
+    }
+
+    private async Task AssertFailureAsync(WebApplication portal, ErrorType expected, int layoutFailures)
+    {
+        await portal.StartAsync();
         await using var system = await TestSystem.StartAsync(infrastructure);
         var runId = await system.CreateRunAsync(new { orders = new[] { new { orderNumber = "ORD-0001", targetStatus = "Shipped" } } });
         await system.StartWorkerAsync([.. Fast, $"--Portal:BaseUrl={portal.Urls.Single()}"]);
         await system.WaitForHandledAsync(1);
 
         Assert.Equal(expected, Assert.Single((await system.GetRunAsync(runId)).FailedJobs).ErrorType);
-        Assert.Equal(
-            expected == ErrorType.LayoutChanged ? 1 : 0, (await system.GetPortalAsync()).ConsecutiveLayoutFailures);
+        Assert.Equal(layoutFailures, (await system.GetPortalAsync()).ConsecutiveLayoutFailures);
     }
 
     [Fact]
