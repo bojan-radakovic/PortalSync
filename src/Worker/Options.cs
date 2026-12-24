@@ -20,6 +20,14 @@ public sealed class WorkerOptions
     [Range(1, 7200)]
     public int ClaimSeconds { get; init; } = 180;
 
+    /// <summary>How often the worker looks for stuck jobs.</summary>
+    [Range(1, 3600)]
+    public int SweepSeconds { get; init; } = 60;
+
+    /// <summary>A job is stuck when nobody works on it this long after its last message.</summary>
+    [Range(1, 86_400)]
+    public int StuckAfterSeconds { get; init; } = 300;
+
     /// <summary>Holds session cookies. Treat it as a secret.</summary>
     [Required]
     public string StorageStatePath { get; init; } = "storage-state.json";

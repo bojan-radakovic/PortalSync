@@ -196,7 +196,7 @@ claim. A job that hits the limit fails as `Transient`.
 
 A background sweeper in the worker republishes jobs that would otherwise be stuck. It runs
 only while the portal is not paused and picks jobs whose `LastPublishedAt` is older than
-5 minutes and that are either:
+5 minutes (`Worker:StuckAfterSeconds`) and that are either:
 
 - `Pending` (the Api stopped between the database write and the publish), or
 - `InProgress` with an expired `ClaimedUntil` (a worker crashed).

@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using Data;
+using Data.Messaging;
 using Microsoft.EntityFrameworkCore;
 using RabbitMQ.Client;
 
@@ -38,6 +39,8 @@ public static class WorkerApp
         builder.Services.AddSingleton<JobProcessor>();
         builder.Services.AddSingleton<JobConsumer>();
         builder.Services.AddHostedService(s => s.GetRequiredService<JobConsumer>());
+        builder.Services.AddSingleton<JobPublisher>();
+        builder.Services.AddHostedService<JobSweeper>();
 
         return builder.Build();
     }

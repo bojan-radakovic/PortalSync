@@ -65,7 +65,7 @@ public static class RunEndpoints
         {
             logger.LogError(e, "Run {RunId} was saved, but not all of its jobs were published", run.Id);
             return Results.Problem(
-                $"Run {run.Id} was saved, but not all of its jobs were published.",
+                $"Run {run.Id} was saved, but not all of its jobs were published. The worker picks them up later.",
                 statusCode: StatusCodes.Status503ServiceUnavailable);
         }
 
