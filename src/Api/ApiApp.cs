@@ -26,18 +26,25 @@ public static class ApiApp
         builder.Services.AddHostedService<DatabaseMigrator>();
         builder.Services.AddOpenApi();
         builder.Services.AddProblemDetails();
+        builder.Services.AddHttpClient();
         builder.Services.ConfigureHttpJsonOptions(o =>
             o.SerializerOptions.Converters.Add(new JsonStringEnumConverter(allowIntegerValues: false)));
 
         var app = builder.Build();
 
         app.UseExceptionHandler();
+        app.UseDefaultFiles();
+        app.UseStaticFiles(new StaticFileOptions
+        {
+            OnPrepareResponse = file => file.Context.Response.Headers.CacheControl = "no-cache" // the page changes with the Api
+        });
         app.MapOpenApi();
         app.UseSwaggerUI(o => o.SwaggerEndpoint("/openapi/v1.json", "PortalSync"));
         app.MapGet("/health", () => Results.Ok()).ExcludeFromDescription();
         app.MapRuns();
         app.MapJobs();
         app.MapPortal();
+        app.MapDemo();
 
         return app;
     }
