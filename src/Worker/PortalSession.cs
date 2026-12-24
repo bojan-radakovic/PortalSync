@@ -60,8 +60,9 @@ public sealed class PortalSession(
             {
                 return await NewContextAsync(_statePath, ct);
             }
-            catch (Exception e) when (!ct.IsCancellationRequested)
+            catch (Exception e) when (!ct.IsCancellationRequested && PortalErrors.Classify(e) != ErrorType.Transient)
             {
+                // A crashed browser says nothing about the session, so that error goes on to the retry.
                 // Only the type: the message can quote the file, and the file holds cookies.
                 logger.LogWarning("The saved session cannot be used ({Error}), a new login follows", e.GetType().Name);
             }

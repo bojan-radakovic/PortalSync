@@ -70,6 +70,49 @@ public sealed class PauseTests(Infrastructure infrastructure)
         Assert.Equal(0, (await system.GetPortalAsync()).ConsecutiveLayoutFailures);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // a trial lasts as long as a claim, 3 minutes, if nobody ends it
+    public async Task Trial_without_a_clear_result_makes_room_for_the_next_one(bool databaseTrouble)
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        await system.QueryAsync(db => db.PortalStates.ExecuteUpdateAsync(set => set
+            .SetProperty(s => s.IsPaused, true)
+            .SetProperty(s => s.PausedUntil, DateTimeOffset.UtcNow.AddSeconds(-1))
+            .SetProperty(s => s.ConsecutiveLayoutFailures, 3)));
+        if (databaseTrouble)
+        {
+            // The first save attempt and the first try to end a trial fail.
+            await system.QueryAsync(db => db.Database.ExecuteSqlRawAsync("""
+                CREATE SEQUENCE saves;
+                CREATE SEQUENCE ends;
+                CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS
+                  $$ BEGIN IF nextval(TG_ARGV[0]::regclass) = 1 THEN RAISE 'database trouble'; END IF; RETURN NEW; END $$;
+                CREATE TRIGGER fail_save BEFORE UPDATE ON "Jobs" FOR EACH ROW
+                  WHEN (OLD."SaveAttemptedAt" IS NULL AND NEW."SaveAttemptedAt" IS NOT NULL) EXECUTE FUNCTION fail_once('saves');
+                CREATE TRIGGER fail_end BEFORE UPDATE ON "PortalStates" FOR EACH ROW
+                  WHEN (NEW."PausedUntil" < OLD."PausedUntil") EXECUTE FUNCTION fail_once('ends');
+                """));
+        }
+
+        var runId = await system.CreateRunAsync(new
+        {
+            orders = new[]
+            {
+                new { orderNumber = "ORD-9999", targetStatus = "Shipped" }, // does not exist: says nothing about the pages
+                new { orderNumber = "ORD-0001", targetStatus = "Shipped" }
+            }
+        });
+        await system.StartWorkerAsync([.. Fast, "--Worker:MaxParallelJobs=1"]);
+        await WaitForStatusAsync(system, runId, "CompletedWithErrors");
+
+        Assert.Equal(ErrorType.OrderNotFound, Assert.Single((await system.GetRunAsync(runId)).FailedJobs).ErrorType);
+        Assert.Equal(1, system.PortalOrders.StoredSaves()["ORD-0001"]);
+        await TestSystem.WaitAsync(async () => await system.CountDeadLettersAsync() == 1, "the dead letter");
+        var portal = await system.GetPortalAsync();
+        Assert.Equal((false, 0), (portal.IsPaused, portal.ConsecutiveLayoutFailures));
+    }
+
     [Fact]
     public async Task Pause_made_by_hand_holds_the_jobs_until_a_resume()
     {

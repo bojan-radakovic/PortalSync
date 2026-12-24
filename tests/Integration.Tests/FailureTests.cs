@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Playwright;
 using Worker;
 
 namespace Integration.Tests;
@@ -188,6 +189,32 @@ public sealed class FailureTests(Infrastructure infrastructure)
         var job = await system.QueryAsync(db => db.Jobs.SingleAsync());
         Assert.Equal((JobStatus.Succeeded, 2), (job.Status, job.Attempts));
         Assert.Empty(system.TraceFiles()); // the first attempt left one, the second succeeded
+    }
+
+    [Fact]
+    public async Task Browser_that_dies_while_the_session_is_restored_does_not_cost_the_session()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        await system.StartWorkerAsync();
+        await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
+        await system.WaitForHandledAsync(1);
+
+        for (var i = 0; i < 10; i++)
+        {
+            var closing = (await system.Browsers.GetAsync(CancellationToken.None)).CloseAsync();
+            try
+            {
+                var (context, _) = await system.Session.OpenContextAsync(CancellationToken.None);
+                Assert.NotEmpty(await context.CookiesAsync()); // never a context without the login
+                await context.CloseAsync();
+            }
+            catch (PlaywrightException e)
+            {
+                Assert.Equal(ErrorType.Transient, PortalErrors.Classify(e)); // tried again
+            }
+
+            await closing;
+        }
     }
 
     [Fact]

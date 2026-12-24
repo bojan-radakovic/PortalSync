@@ -51,14 +51,9 @@ public sealed class JobProcessor(
             }
 
             logger.LogInformation("The pause is over, job {JobId} tests the portal", jobId);
-            try
-            {
-                return await ClaimAndRunAsync(db, jobId, claimedUntil, claimedUntil, retried, stopping);
-            }
-            finally
-            {
-                await db.EndTrialAsync(claimedUntil, CancellationToken.None); // unless its result already did
-            }
+            var outcome = await ClaimAndRunAsync(db, jobId, claimedUntil, claimedUntil, retried, stopping);
+            await ReleaseAsync(jobId, claimedUntil, stopping); // the trial, unless its result already ended it
+            return outcome;
         }
         catch (Exception e)
         {
@@ -73,7 +68,10 @@ public sealed class JobProcessor(
         }
     }
 
-    /// <summary>Tries until the database answers. Otherwise this worker would wait for its own claim to run out.</summary>
+    /// <summary>
+    /// Gives up the claim and the trial, if they are still ours. Tries until the database answers,
+    /// otherwise this worker would wait for itself until they run out.
+    /// </summary>
     private async Task ReleaseAsync(Guid jobId, DateTimeOffset claimedUntil, CancellationToken stopping)
     {
         while (true)
@@ -81,8 +79,9 @@ public sealed class JobProcessor(
             try
             {
                 await using var scope = scopes.CreateAsyncScope();
-                await scope.ServiceProvider.GetRequiredService<PortalSyncDbContext>()
-                    .ReleaseJobAsync(jobId, claimedUntil, CancellationToken.None);
+                var db = scope.ServiceProvider.GetRequiredService<PortalSyncDbContext>();
+                await db.ReleaseJobAsync(jobId, claimedUntil, CancellationToken.None);
+                await db.EndTrialAsync(claimedUntil, CancellationToken.None);
                 return;
             }
             catch (Exception e)
