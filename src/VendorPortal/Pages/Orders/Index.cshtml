@@ -1,0 +1,30 @@
+@page "/orders"
+@model IndexModel
+@inject ChaosState Chaos
+@{
+    ViewData["Title"] = "Orders";
+    var numberLabel = Chaos.Current.LayoutVersion == 2 ? "Order #" : "Order number";
+}
+<section data-testid="page-orders">
+    <h1>Orders</h1>
+    <form method="get">
+        <label for="number">@numberLabel</label>
+        <input id="number" name="number" value="@Model.Number" />
+        <button type="submit">Search</button>
+    </form>
+
+    @if (Model.Order is { } order)
+    {
+        <dl>
+            <dt>Order</dt>
+            <dd data-testid="order-number">@order.Number</dd>
+            <dt>Status</dt>
+            <dd data-testid="order-status">@order.Status</dd>
+        </dl>
+        <a asp-page="/Orders/Edit" asp-route-number="@order.Number">Edit</a>
+    }
+    else if (!string.IsNullOrWhiteSpace(Model.Number))
+    {
+        <p class="error" data-testid="order-not-found">Order not found.</p>
+    }
+</section>

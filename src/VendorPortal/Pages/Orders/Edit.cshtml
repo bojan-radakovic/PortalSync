@@ -1,0 +1,16 @@
+@page "/orders/{number}/edit"
+@model EditModel
+@inject ChaosState Chaos
+@{
+    ViewData["Title"] = "Edit order";
+    var saveText = Chaos.Current.LayoutVersion == 2 ? "Update" : "Save";
+}
+<section data-testid="page-order-edit">
+    <h1>Edit order @Model.Number</h1>
+    <form method="post">
+        <div asp-validation-summary="All" class="error"></div>
+        <label asp-for="Status"></label>
+        <select asp-for="Status" asp-items="Html.GetEnumSelectList<OrderStatus>()"></select>
+        <button type="submit">@saveText</button>
+    </form>
+</section>
