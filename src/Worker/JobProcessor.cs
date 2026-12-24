@@ -1,0 +1,94 @@
+using Data;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace Worker;
+
+/// <summary>What to do with the message of a processed job.</summary>
+public enum MessageOutcome
+{
+    Ack,
+    DeadLetter,
+    Requeue
+}
+
+/// <summary>Runs one job from claim to stored result.</summary>
+public sealed class JobProcessor(
+    IServiceScopeFactory scopes, OrderUpdater updater, IOptions<WorkerOptions> options, ILogger<JobProcessor> logger)
+{
+    public async Task<MessageOutcome> ProcessAsync(Guid jobId, CancellationToken stopping)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<PortalSyncDbContext>();
+
+        if (!await db.TryClaimJobAsync(jobId, TimeSpan.FromSeconds(options.Value.ClaimSeconds), stopping))
+        {
+            logger.LogInformation("Job {JobId} is finished or belongs to another worker, message ignored", jobId);
+            return MessageOutcome.Ack;
+        }
+
+        // The job is ours. From here on, store the result even if the worker is stopping.
+        var job = await db.Jobs.SingleAsync(j => j.Id == jobId, CancellationToken.None);
+        using var logScope = logger.BeginScope(
+            "RunId={RunId} JobId={JobId} OrderNumber={OrderNumber}", job.RunId, job.Id, job.OrderNumber);
+
+        var outcome = await RunAsync(db, job, stopping);
+
+        job.ClaimedUntil = null;
+        job.UpdatedAt = DateTimeOffset.UtcNow;
+        try
+        {
+            await db.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            logger.LogWarning("The claim was lost, so the result {Status} was not stored", job.Status);
+            return MessageOutcome.Ack;
+        }
+
+        return outcome;
+    }
+
+    private async Task<MessageOutcome> RunAsync(PortalSyncDbContext db, Job job, CancellationToken stopping)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+        timeout.CancelAfter(TimeSpan.FromSeconds(options.Value.JobTimeoutSeconds));
+
+        try
+        {
+            job.Attempts++;
+            var result = await updater.UpdateAsync(job.OrderNumber, job.TargetStatus, MarkSaveAttempt, timeout.Token);
+
+            job.ConfirmationId = result.ConfirmationId;
+            // Already at the target after a save of ours: that save worked, only its answer was lost.
+            var succeeded = result.Changed || job.SaveAttemptedAt is not null;
+            job.Status = succeeded ? JobStatus.Succeeded : JobStatus.Skipped;
+            logger.LogInformation("Job {Status}, confirmation id {ConfirmationId}", job.Status, job.ConfirmationId ?? "none");
+            return MessageOutcome.Ack;
+        }
+        catch (Exception) when (stopping.IsCancellationRequested)
+        {
+            logger.LogInformation("The worker is stopping, job returned to the queue");
+            job.Status = JobStatus.Pending;
+            return MessageOutcome.Requeue;
+        }
+        catch (Exception e)
+        {
+            job.Status = JobStatus.Failed;
+            (job.ErrorType, job.LastError) = e switch
+            {
+                PortalException known => (known.Type, known.Message),
+                _ when timeout.IsCancellationRequested => (ErrorType.Transient, "The job took too long."),
+                _ => (ErrorType.Unexpected, e.Message)
+            };
+            logger.LogError(e, "Job failed as {ErrorType}", job.ErrorType);
+            return MessageOutcome.DeadLetter;
+        }
+
+        async Task MarkSaveAttempt()
+        {
+            job.SaveAttemptedAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(timeout.Token);
+        }
+    }
+}
