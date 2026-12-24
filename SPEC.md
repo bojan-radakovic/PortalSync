@@ -122,6 +122,9 @@ A deliberately simple portal that behaves like a real third-party system.
 - `GET /portal` — whether the portal is paused, until when, and how many layout failures in a row.
 - `POST /portal/pause` and `POST /portal/resume` — manual kill switch. Resume clears
   `IsPaused`, `PausedUntil` and `ConsecutiveLayoutFailures`. It does not retry failed jobs.
+- Has no login, so it protects itself from other websites in the same browser: it answers only under
+  the names in `AllowedHosts` (this computer), and refuses a `POST` that a browser sends from
+  another origin with 403.
 - Applies the database migrations at startup.
 - Serves the page at `/`: plain HTML, CSS and JavaScript without a build step or packages. It
   shows the runs, the jobs with search and details, the pause, and buttons for the chaos scenarios.

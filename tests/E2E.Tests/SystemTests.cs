@@ -16,6 +16,7 @@ public sealed class SystemTests : IAsyncLifetime
 
     public async Task InitializeAsync()
     {
+        _api.DefaultRequestHeaders.Host = "localhost"; // as on the host: the Api refuses other names
         await SetLayoutAsync(1);
         await PostAsync(_api, "/portal/resume");
     }
@@ -97,6 +98,14 @@ public sealed class SystemTests : IAsyncLifetime
             from span in scope.GetProperty("spans").EnumerateArray()
             where span.GetProperty("traceId").GetString() == traceId
             select $"{service}: {span.GetProperty("name")}"];
+    }
+
+    [Fact]
+    public async Task Api_answers_only_under_the_names_of_this_computer()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/jobs") { Headers = { Host = "attacker.example" } };
+        using var response = await _api.SendAsync(request);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     private async Task<string> StartRunAsync(object request)

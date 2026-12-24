@@ -50,6 +50,11 @@ traces=$(find "$E2E_TRACES" -name '*.zip')
 [ -n "$traces" ] || { echo "No traces in $E2E_TRACES." >&2; exit 1; }
 while read -r trace; do cat "$trace" > /dev/null; done <<< "$traces"
 docker compose logs --no-color api worker > "$output/api-and-worker.log"
+# The page asks every second, so a line per query would bury everything else.
+if grep -qE "Executed DbCommand|Start processing HTTP request" "$output/api-and-worker.log"; then
+  echo "The logs contain every query or request." >&2
+  exit 1
+fi
 for kind in spans logs; do
   docker compose exec -T api curl -fsS "http://telemetry:18888/api/telemetry/$kind?limit=10000" > "$output/telemetry-$kind.json"
   grep -q '"service.name"' "$output/telemetry-$kind.json" || { echo "No $kind in the telemetry." >&2; exit 1; }
