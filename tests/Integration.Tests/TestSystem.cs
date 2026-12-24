@@ -1,0 +1,162 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Api;
+using Data;
+using Data.Messaging;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Npgsql;
+using RabbitMQ.Client;
+using VendorPortal;
+using VendorPortal.Orders;
+using Worker;
+
+namespace Integration.Tests;
+
+/// <summary>Portal and Api on real ports, with a new database and empty queues. The worker starts on demand.</summary>
+public sealed class TestSystem : IAsyncDisposable
+{
+    private const string Email = "worker@portal.test";
+    public const string Password = "integration-test";
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    private readonly string _postgres;
+    private readonly string _rabbitMq;
+    private readonly WebApplication _portal;
+    private readonly WebApplication _api;
+    private IHost? _worker;
+
+    private TestSystem(string postgres, string rabbitMq, int portalDelayMs, string apiRabbitMq)
+    {
+        _postgres = postgres;
+        _rabbitMq = rabbitMq;
+        _portal = PortalApp.Build([
+            "--urls=http://127.0.0.1:0", $"--Portal:Email={Email}", $"--Portal:Password={Password}",
+            "--Portal:SessionMinutes=10", $"--Chaos:DelayMs={portalDelayMs}"]);
+        _api = ApiApp.Build([
+            "--urls=http://127.0.0.1:0", .. ConnectionStrings, $"--ConnectionStrings:RabbitMq={apiRabbitMq}"]);
+    }
+
+    public string StorageStatePath { get; } = Path.Combine(Path.GetTempPath(), $"portalsync-{Guid.NewGuid():N}.json");
+
+    public HttpClient Api { get; } = new();
+
+    public OrderStore PortalOrders => _portal.Services.GetRequiredService<OrderStore>();
+
+    public JobConsumer Consumer => _worker!.Services.GetRequiredService<JobConsumer>();
+
+    public PortalSession Session => _worker!.Services.GetRequiredService<PortalSession>();
+
+    private string[] ConnectionStrings =>
+        [$"--ConnectionStrings:Postgres={_postgres}", $"--ConnectionStrings:RabbitMq={_rabbitMq}"];
+
+    public static async Task<TestSystem> StartAsync(
+        Infrastructure infrastructure, int portalDelayMs = 0, string? apiRabbitMq = null)
+    {
+        var postgres = new NpgsqlConnectionStringBuilder(infrastructure.Postgres)
+        {
+            Database = $"test_{Guid.NewGuid():N}"
+        };
+        var system = new TestSystem(postgres.ConnectionString, infrastructure.RabbitMq, portalDelayMs, apiRabbitMq ?? infrastructure.RabbitMq);
+
+        await system.WithChannelAsync(async channel =>
+        {
+            await JobTopology.DeclareAsync(channel);
+            await channel.QueuePurgeAsync(JobTopology.Queue);
+            return await channel.QueuePurgeAsync(JobTopology.DeadLetterQueue);
+        });
+        await system._portal.StartAsync();
+        await system._api.StartAsync();
+        system.Api.BaseAddress = new Uri(system._api.Urls.Single());
+        return system;
+    }
+
+    /// <summary>Later settings win, so <paramref name="settings"/> can replace the usual ones.</summary>
+    public IHost BuildWorker(params string[] settings) => WorkerApp.Build([
+        .. ConnectionStrings, $"--Portal:BaseUrl={_portal.Urls.Single()}", $"--Portal:Email={Email}",
+        $"--Portal:Password={Password}", $"--Worker:StorageStatePath={StorageStatePath}", .. settings]);
+
+    public async Task StartWorkerAsync(params string[] settings)
+    {
+        _worker = BuildWorker(settings);
+        await _worker.StartAsync();
+    }
+
+    public async Task StopWorkerAsync()
+    {
+        if (_worker is not null)
+        {
+            await _worker.StopAsync();
+            await ((IAsyncDisposable)_worker).DisposeAsync();
+            _worker = null;
+        }
+    }
+
+    public async Task<Guid> CreateRunAsync(object request)
+    {
+        using var response = await Api.PostAsJsonAsync("/runs", request, Json);
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        return (await response.Content.ReadFromJsonAsync<RunCreated>(Json))!.Id;
+    }
+
+    public async Task<RunDetails> GetRunAsync(Guid id) => (await Api.GetFromJsonAsync<RunDetails>($"/runs/{id}", Json))!;
+
+    public Task PublishAsync(params Guid[] jobIds) =>
+        _api.Services.GetRequiredService<JobPublisher>().PublishAsync(jobIds);
+
+    public async Task<T> QueryAsync<T>(Func<PortalSyncDbContext, Task<T>> query)
+    {
+        await using var db = new PortalSyncDbContext(
+            new DbContextOptionsBuilder<PortalSyncDbContext>().UseNpgsql(_postgres).Options);
+        return await query(db);
+    }
+
+    public Task<uint> CountDeadLettersAsync() =>
+        WithChannelAsync(channel => channel.MessageCountAsync(JobTopology.DeadLetterQueue));
+
+    public Task<uint> DeleteQueueAsync() => WithChannelAsync(channel => channel.QueueDeleteAsync(JobTopology.Queue));
+
+    public Task<uint> CountConsumersAsync() => WithChannelAsync(async channel =>
+    {
+        await JobTopology.DeclareAsync(channel);
+        return await channel.ConsumerCountAsync(JobTopology.Queue);
+    });
+
+    /// <summary>Waits until the worker has answered this many messages, duplicates included.</summary>
+    public Task WaitForHandledAsync(int messages) =>
+        WaitAsync(() => Task.FromResult(Consumer.Handled >= messages), $"{messages} handled messages");
+
+    public static async Task WaitAsync(Func<Task<bool>> condition, string what)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        while (!await condition())
+        {
+            Assert.False(timeout.IsCancellationRequested, $"Timed out waiting for {what}.");
+            await Task.Delay(100);
+        }
+    }
+
+    private async Task<T> WithChannelAsync<T>(Func<IChannel, Task<T>> action)
+    {
+        await using var connection = await new ConnectionFactory { Uri = new Uri(_rabbitMq) }.CreateConnectionAsync();
+        await using var channel = await connection.CreateChannelAsync();
+        return await action(channel);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopWorkerAsync();
+        await _api.DisposeAsync();
+        await _portal.DisposeAsync();
+        await QueryAsync(db => db.Database.EnsureDeletedAsync());
+        Api.Dispose();
+        File.Delete(StorageStatePath);
+    }
+}

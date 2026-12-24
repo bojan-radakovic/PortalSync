@@ -19,6 +19,7 @@ readable, and ask before adding any dependency not listed here.
 - `Microsoft.Extensions.Resilience` (Polly-based) for retries
 - `Microsoft.AspNetCore.OpenApi` for the API document, `Swashbuckle.AspNetCore.SwaggerUI`
   for the UI only
+- `Microsoft.EntityFrameworkCore.Design` and the `dotnet-ef` tool, only to create migrations
 - xUnit for tests; `Testcontainers.PostgreSql` and `Testcontainers.RabbitMq` for
   integration tests
 - Docker Compose for local runs, GitHub Actions for CI
@@ -94,12 +95,13 @@ A deliberately simple portal that behaves like a real third-party system.
 
 ### Api
 
-- `POST /runs` — body is a list of `{ orderNumber, targetStatus }` (or `{ count }`, 1–200,
-  to pick random orders from the seeded range with random target statuses). Rejects an
-  unknown status or the same order twice in one request with 400. Creates the run and its
+- `POST /runs` — body is `{ orders: [{ orderNumber, targetStatus }] }` or `{ count }` (1–200,
+  to pick random orders from the seeded range with random target statuses). Rejects a
+  missing or unknown status or the same order twice in one request with 400. Creates the run and its
   jobs in one transaction, with `LastPublishedAt` already set, then publishes one persistent
   message per job with `MessageId = JobId`. The Api does not touch the job rows after
-  publishing, because a worker may already be updating them.
+  publishing, because a worker may already be updating them. Each publish has 10 seconds,
+  because a broker that is low on memory or disk blocks its publishers. Then the Api answers 503.
 - `GET /runs/{id}` — run status, counts per job status, plus failed jobs with their error
   type, last error and trace path.
 - `POST /jobs/{id}/retry` — resets a failed job to `Pending`, clears its attempts, error and
@@ -122,13 +124,19 @@ A deliberately simple portal that behaves like a real third-party system.
   every few seconds, then subscribes again when the pause ends. Messages wait in the queue,
   so no delayed requeue is needed. A job already in progress finishes. A message delivered
   but not yet claimed goes back to the queue after the consumer is cancelled.
+- When the connection, the channel or the consumer is lost, the worker lets running jobs
+  finish and connects again. The automatic recovery of the client is off in the worker, because
+  it does not notice a deleted queue.
 
 #### Per job
 
 1. If the portal is paused, return the message as described above and stop.
 2. Claim the job with one atomic update: set `InProgress` and `ClaimedUntil` where the job
    is `Pending`, or is `InProgress` with an expired `ClaimedUntil`. If no row changes, the
-   message is a duplicate or the job is already finished: ack and stop.
+   message is a duplicate or the job is already finished: ack and stop. The exception is an
+   unfinished job whose message was redelivered or failed here before, for example during a
+   database outage: its owner may be gone, so keep the message and try again until the job is
+   finished or its claim runs out.
 3. Create a context from the saved storage state if it exists.
 4. Open the order. The session can expire at any point, so after every navigation, including
    the one after Save, look for the `page-login` marker first. If it is there, refresh the
@@ -153,7 +161,10 @@ claim. A job that hits the limit fails as `Transient`.
   lock lets only one job log in. The others wait, see that the file is newer than the one
   they loaded, and use it instead of logging in again.
 - The login runs in its own context without tracing. The state is written to a temporary
-  file and renamed, so no job reads a half-written file.
+  file of its own, readable only by the user, and renamed, so no job reads a half-written file.
+- A session file that cannot be read is ignored, which leads to a new login.
+- Playwright quotes the typed text in its error messages, so errors from filling in the login
+  form are replaced before they reach the log or the database.
 
 #### Error handling
 
@@ -228,6 +239,7 @@ idempotent; it would not be enough for actions such as payments. The README must
 - Accept: log in, search an order, change its status and see a confirmation id.
 
 ### Phase 2 — happy path and duplicate prevention
+- GitHub Actions: build and test on every pull request, extended as tests are added.
 - Data project with migrations, Api `POST /runs` and `GET /runs/{id}`.
 - Worker happy path: claim, storage state, check before acting, update, confirmation.
 - Integration tests against real RabbitMQ and PostgreSQL containers and VendorPortal on a
@@ -268,8 +280,7 @@ fail, so a run of 50 has roughly a one in three chance of at least one failed jo
 - Unit tests: error classification, backoff settings, circuit breaker decisions. Write them
   with the code in phases 2 and 3; this phase fills the gaps.
 - E2E test: start VendorPortal on a real port and run the login + update flow with Playwright.
-- GitHub Actions: build, unit, integration and E2E tests with Chromium installed
-  (`pwsh <test project bin folder>/playwright.ps1 install --with-deps chromium`), and upload
+- GitHub Actions (started in phase 2): add the unit and E2E tests, and upload
   traces as artifacts with short retention when a test fails. CI uses test credentials only.
 - Worker Docker image based on `mcr.microsoft.com/playwright/dotnet:v<version>-noble`, which
   ships the .NET 10 SDK, Chromium and its OS dependencies. The version must match the

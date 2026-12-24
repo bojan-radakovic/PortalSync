@@ -1,0 +1,33 @@
+using System.ComponentModel.DataAnnotations;
+
+namespace Worker;
+
+public sealed class WorkerOptions
+{
+    /// <summary>Sets both the prefetch and the number of messages handled at the same time.</summary>
+    [Range(1, 50)]
+    public ushort MaxParallelJobs { get; init; } = 3;
+
+    [Range(1, 3600)]
+    public int JobTimeoutSeconds { get; init; } = 120;
+
+    /// <summary>Must be longer than the job timeout, so a running job never loses its claim.</summary>
+    [Range(1, 7200)]
+    public int ClaimSeconds { get; init; } = 180;
+
+    /// <summary>Holds session cookies. Treat it as a secret.</summary>
+    [Required]
+    public string StorageStatePath { get; init; } = "storage-state.json";
+}
+
+public sealed class PortalOptions
+{
+    [Required, Url]
+    public string BaseUrl { get; init; } = "";
+
+    [Required]
+    public string Email { get; init; } = "";
+
+    [Required]
+    public string Password { get; init; } = "";
+}

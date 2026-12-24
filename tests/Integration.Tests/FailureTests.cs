@@ -1,0 +1,158 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Json;
+using Data;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Worker;
+
+namespace Integration.Tests;
+
+/// <summary>What happens when the database, the broker, the portal or the session file lets us down.</summary>
+[Collection(InfrastructureCollection.Name)]
+public sealed class FailureTests(Infrastructure infrastructure)
+{
+    [Fact]
+    public async Task Job_is_finished_after_a_short_database_outage()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure, portalDelayMs: 200);
+        await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
+        await system.StartWorkerAsync("--Worker:JobTimeoutSeconds=12", "--Worker:ClaimSeconds=13");
+        await TestSystem.WaitAsync(
+            () => system.QueryAsync(db => db.Jobs.AnyAsync(j => j.SaveAttemptedAt != null)), "the save");
+
+        await system.QueryAsync(db => db.Database.ExecuteSqlRawAsync("""ALTER TABLE "Jobs" RENAME TO "Hidden" """));
+        await TestSystem.WaitAsync(
+            () => Task.FromResult(system.PortalOrders.StoredSaves().Count == 1), "the portal to store the order");
+        await Task.Delay(1500); // the worker fails to store its result
+        await system.QueryAsync(db => db.Database.ExecuteSqlRawAsync("""ALTER TABLE "Hidden" RENAME TO "Jobs" """));
+        await system.WaitForHandledAsync(1);
+
+        var job = await system.QueryAsync(db => db.Jobs.SingleAsync());
+        Assert.Equal(JobStatus.Succeeded, job.Status);
+        Assert.Equal(2, job.Attempts); // otherwise the outage did not hit the result
+        Assert.Equal(1, system.PortalOrders.StoredSaves()["ORD-0001"]);
+    }
+
+    [Fact]
+    public async Task Consumer_comes_back_after_its_queue_is_deleted()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        await system.StartWorkerAsync();
+        await TestSystem.WaitAsync(async () => await system.CountConsumersAsync() == 1, "the consumer");
+
+        await system.DeleteQueueAsync();
+        await TestSystem.WaitAsync(async () => await system.CountConsumersAsync() == 1, "the consumer to come back");
+
+        await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
+        await system.WaitForHandledAsync(1);
+        Assert.Equal(1, system.PortalOrders.StoredSaves()["ORD-0001"]);
+    }
+
+    [Fact]
+    public async Task Jobs_are_saved_once_when_the_broker_connection_is_cut()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure, portalDelayMs: 300);
+        await using var broker = new BrokerProxy(infrastructure.RabbitMq);
+        var runId = await system.CreateRunAsync(new
+        {
+            orders = Enumerable.Range(1, 6).Select(i => new { orderNumber = $"ORD-{i:D4}", targetStatus = "Cancelled" })
+        });
+        await system.StartWorkerAsync($"--ConnectionStrings:RabbitMq={broker.Uri}");
+        await TestSystem.WaitAsync(
+            () => system.QueryAsync(db => db.Jobs.AnyAsync(j => j.SaveAttemptedAt != null)), "the first save");
+
+        broker.CutConnections();
+        await TestSystem.WaitAsync(async () => (await system.GetRunAsync(runId)).Status == "Completed", "the run");
+
+        Assert.InRange(system.Consumer.PeakRunning, 2, 3);
+        Assert.All(system.PortalOrders.StoredSaves(), order => Assert.Equal(1, order.Value));
+    }
+
+    [Fact]
+    public async Task Blocked_broker_does_not_block_the_api()
+    {
+        await using var broker = new BrokerProxy(infrastructure.RabbitMq);
+        await using var system = await TestSystem.StartAsync(infrastructure, apiRabbitMq: broker.Uri);
+        await system.CreateRunAsync(new { count = 1 });
+
+        broker.Block();
+        var watch = Stopwatch.StartNew();
+        var responses = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ =>
+            system.Api.PostAsJsonAsync("/runs", new { count = 3 }))).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.All(responses, response => Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode));
+        Assert.InRange(watch.Elapsed.TotalSeconds, 5, 15);
+
+        broker.Unblock();
+        await system.CreateRunAsync(new { count = 200 });
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("[]")]
+    [InlineData("""{"cookies":[{"name":1}]}""")]
+    public async Task Broken_session_file_leads_to_a_new_login(string content)
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        await File.WriteAllTextAsync(system.StorageStatePath, content);
+        await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
+        await system.StartWorkerAsync();
+        await system.WaitForHandledAsync(1);
+
+        Assert.Equal(JobStatus.Succeeded, await system.QueryAsync(db => db.Jobs.Select(j => j.Status).SingleAsync()));
+        Assert.Equal(1, system.Session.Logins);
+    }
+
+    [Fact]
+    public async Task Workers_that_share_a_session_file_can_log_in_at_the_same_time()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        using var first = system.BuildWorker();
+        using var second = system.BuildWorker();
+        var sessions = new[] { first, second }.Select(w => w.Services.GetRequiredService<PortalSession>()).ToList();
+
+        for (var i = 0; i < 15; i++)
+        {
+            await Task.WhenAll(sessions.Select(s => s.RefreshAsync(s.Logins, CancellationToken.None)));
+        }
+
+        var files = Directory.GetFiles(Path.GetTempPath(), Path.GetFileName(system.StorageStatePath) + "*");
+        Assert.Equal([system.StorageStatePath], files); // no temporary files left
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(system.StorageStatePath));
+        }
+    }
+
+    [Fact]
+    public async Task Password_does_not_leak_when_the_login_form_is_broken()
+    {
+        await using var portal = WebApplication.Create(["--urls=http://127.0.0.1:0"]);
+        // Playwright fails at once on this "field", and its message quotes the text it tried to type.
+        portal.MapFallback(() => Results.Content("""
+            <body data-testid="page-login">
+              <label>Email <input></label>
+              <div aria-label="Password">Down for maintenance</div>
+            </body>
+            """, "text/html"));
+        await portal.StartAsync();
+
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        var runId = await system.CreateRunAsync(Order("ORD-0001", "Shipped"));
+        await system.StartWorkerAsync($"--Portal:BaseUrl={portal.Urls.Single()}");
+        await system.WaitForHandledAsync(1);
+
+        Assert.DoesNotContain(TestSystem.Password, await system.Api.GetStringAsync($"/runs/{runId}"));
+        Assert.Equal(ErrorType.SessionError, Assert.Single((await system.GetRunAsync(runId)).FailedJobs).ErrorType);
+
+        // The worker logs the whole exception.
+        var error = await Assert.ThrowsAsync<PortalException>(() => system.Session.RefreshAsync(0, CancellationToken.None));
+        Assert.DoesNotContain(TestSystem.Password, error.ToString());
+    }
+
+    private static object Order(string orderNumber, string targetStatus) =>
+        new { orders = new[] { new { orderNumber, targetStatus } } };
+}

@@ -1,3 +1,1 @@
-var builder = Host.CreateApplicationBuilder(args);
-
-builder.Build().Run();
+Worker.WorkerApp.Build(args).Run();

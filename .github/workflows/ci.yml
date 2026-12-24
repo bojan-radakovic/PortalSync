@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - run: dotnet build PortalSync.slnx -c Release
+      - name: Install Chromium
+        run: pwsh tests/Integration.Tests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium
+      # PostgreSQL and RabbitMQ are started by the tests through Testcontainers.
+      - run: dotnet test PortalSync.slnx -c Release --no-build
