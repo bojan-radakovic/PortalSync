@@ -13,7 +13,7 @@ scripts/check.sh
 
 It needs only Docker. It works on a copy of the repository and starts its own PostgreSQL and
 RabbitMQ, so it does not touch the Compose services or their data. A run takes about
-four minutes; the first one also downloads the images.
+three minutes; the first one also downloads the images.
 
 | Line | What it covers |
 | --- | --- |

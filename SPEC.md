@@ -300,8 +300,8 @@ fail, so a run of 50 has roughly a one in three chance of at least one failed jo
   recovery over HTTP (`scripts/e2e.sh`). The integration tests already cover the login and update
   flow against a real portal; nothing else covers the images and the Compose file.
 - GitHub Actions (started in phase 2): add the unit and E2E tests, code style and
-  vulnerable packages, and upload
-  traces as artifacts with short retention when a test fails. CI uses test credentials only.
+  vulnerable packages, and upload traces as artifacts with short retention when a test fails.
+  CI uses test credentials only.
 - Worker Docker image based on the .NET runtime image. The driver inside the
   `Microsoft.Playwright` package installs the headless Chromium and its OS dependencies, so the
   versions always match. It is about 1.5 GB; `mcr.microsoft.com/playwright/dotnet` is over 5 GB.
