@@ -1,0 +1,16 @@
+# .NET
+bin/
+obj/
+TestResults/
+*.user
+.vs/
+.idea/
+
+# OS
+.DS_Store
+
+# Secrets and run output
+.env
+appsettings.*.local.json
+storage-state*.json
+traces/
