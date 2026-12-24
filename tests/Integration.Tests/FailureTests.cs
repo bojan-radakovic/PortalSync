@@ -193,10 +193,16 @@ public sealed class FailureTests(Infrastructure infrastructure)
     [Fact]
     public async Task Job_that_runs_out_of_time_leaves_a_private_trace()
     {
-        await using var system = await TestSystem.StartAsync(infrastructure, "--Chaos:DelayMs=1500");
-        var runId = await system.CreateRunAsync(Order("../../ORD-0001", "Shipped"));
-        await system.StartWorkerAsync("--Worker:JobTimeoutSeconds=6");
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        await system.StartWorkerAsync("--Worker:JobTimeoutSeconds=5");
+        // Log in first. Otherwise the trace saved before the login would hide a missing one.
+        await system.CreateRunAsync(Order("ORD-0002", "New"));
         await system.WaitForHandledAsync(1);
+        Assert.Equal(1, system.Session.Logins);
+
+        await system.SetChaosAsync(new { delayMs = 3000 });
+        var runId = await system.CreateRunAsync(Order("../../ORD-0001", "Shipped"));
+        await system.WaitForHandledAsync(2);
 
         var failed = Assert.Single((await system.GetRunAsync(runId)).FailedJobs);
         Assert.Equal((ErrorType.Transient, "The job took too long."), (failed.ErrorType, failed.LastError));

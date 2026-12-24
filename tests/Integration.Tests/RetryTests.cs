@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
 using Data;
 using Microsoft.EntityFrameworkCore;
@@ -63,6 +64,7 @@ public sealed class RetryTests(Infrastructure infrastructure)
             Assert.True(File.Exists(job.TracePath));
         });
         Assert.Equal(2 * run.FailedJobs.Count, system.TraceFiles().Count); // with a screenshot each
+        Assert.All(run.FailedJobs, job => AssertNoPassword(job.TracePath!));
         await TestSystem.WaitAsync(
             async () => await system.CountDeadLettersAsync() == run.FailedJobs.Count, "the dead letters");
 
@@ -79,6 +81,16 @@ public sealed class RetryTests(Infrastructure infrastructure)
 
         Assert.Equal(HttpStatusCode.Conflict, await system.RetryAsync(failed.Id));
         Assert.Equal(HttpStatusCode.NotFound, await system.RetryAsync(Guid.NewGuid()));
+    }
+
+    private static void AssertNoPassword(string tracePath)
+    {
+        using var trace = ZipFile.OpenRead(tracePath);
+        Assert.All(trace.Entries, entry =>
+        {
+            using var reader = new StreamReader(entry.Open());
+            Assert.DoesNotContain(TestSystem.Password, reader.ReadToEnd());
+        });
     }
 
     private static async Task<Api.RunDetails> RunAsync(TestSystem system)
