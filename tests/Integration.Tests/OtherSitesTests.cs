@@ -42,6 +42,25 @@ public sealed class OtherSitesTests(Infrastructure infrastructure)
         Assert.False((await system.GetPortalAsync()).IsPaused);
     }
 
+    [Fact]
+    public async Task Another_website_cannot_show_the_page_in_a_frame()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        using var playwright = await Playwright.CreateAsync();
+        await using var browser = await playwright.Chromium.LaunchAsync();
+        var page = await browser.NewPageAsync();
+
+        await page.SetContentAsync($"""<iframe src="{system.Api.BaseAddress}"></iframe>"""); // waits for the frame too
+
+        Assert.Equal(0, await page.FrameLocator("iframe").Locator("#pause").CountAsync());
+        foreach (var path in new[] { "/", "/swagger/index.html", "/jobs", "/jobs?page=0", "/nothing" })
+        {
+            using var response = await system.Api.GetAsync(path);
+            Assert.Equal((path, "frame-ancestors 'none'"),
+                (path, string.Join(' ', response.Headers.GetValues("Content-Security-Policy"))));
+        }
+    }
+
     private static async Task<HttpStatusCode> SendAsync(
         TestSystem system, HttpMethod method, string path, params (string Name, string Value)[] headers)
     {

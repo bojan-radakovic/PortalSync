@@ -143,6 +143,39 @@ public sealed class DashboardTests(Infrastructure infrastructure)
         Assert.Equal(0, await page.Locator("img[src=X i]").CountAsync());
     }
 
+    [Fact]
+    public async Task Fast_clicks_on_previous_stop_at_the_first_page()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        await system.CreateRunAsync(new { count = 30 });
+        using var playwright = await Playwright.CreateAsync();
+        await using var browser = await playwright.Chromium.LaunchAsync();
+        var page = await browser.NewPageAsync();
+
+        await page.GotoAsync(system.Api.BaseAddress!.ToString());
+        await page.GetByRole(AriaRole.Button, new() { Name = "Next" }).ClickAsync();
+        await Expect(page.Locator("#page")).ToHaveTextAsync("Page 2 of 2");
+        await page.EvaluateAsync("() => { const previous = document.getElementById('previous'); previous.click(); previous.click(); }");
+
+        await Expect(page.Locator("#page")).ToHaveTextAsync("Page 1 of 2");
+        await Expect(page.Locator("#message")).ToBeHiddenAsync();
+    }
+
+    [Fact]
+    public async Task Page_works_while_the_portal_does_not_answer()
+    {
+        await using var system = await TestSystem.StartAsync(infrastructure);
+        using var playwright = await Playwright.CreateAsync();
+        await using var browser = await playwright.Chromium.LaunchAsync();
+        var page = await browser.NewPageAsync();
+        await page.RouteAsync("**/demo/chaos", _ => Task.CompletedTask); // never answered
+
+        await page.GotoAsync(system.Api.BaseAddress!.ToString());
+        await page.GetByRole(AriaRole.Button, new() { Name = "Pause" }).ClickAsync();
+
+        await Expect(page.Locator("#portal")).ToHaveTextAsync("Portal paused until you resume");
+    }
+
     private static object Orders(params string[] numbers) =>
         new { orders = numbers.Select(n => new { orderNumber = n, targetStatus = "Shipped" }) };
 

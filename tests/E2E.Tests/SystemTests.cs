@@ -101,11 +101,19 @@ public sealed class SystemTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Api_answers_only_under_the_names_of_this_computer()
+    public async Task Api_and_telemetry_answer_only_under_the_names_of_this_computer()
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, "/jobs") { Headers = { Host = "attacker.example" } };
-        using var response = await _api.SendAsync(request);
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(_api, "/jobs", "localhost:5081"));
+        Assert.Equal(HttpStatusCode.BadRequest, await GetAsync(_api, "/jobs", "attacker.example"));
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(_telemetry, "/api/telemetry/logs", "localhost:18888"));
+        Assert.Equal(HttpStatusCode.BadRequest, await GetAsync(_telemetry, "/api/telemetry/logs", "attacker.example:18888"));
+
+        static async Task<HttpStatusCode> GetAsync(HttpClient client, string path, string host)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, path) { Headers = { Host = host } };
+            using var response = await client.SendAsync(request);
+            return response.StatusCode;
+        }
     }
 
     private async Task<string> StartRunAsync(object request)

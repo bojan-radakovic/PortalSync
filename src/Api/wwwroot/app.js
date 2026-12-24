@@ -203,25 +203,37 @@ async function openJob(id) {
   }
 }
 
+/** On its own and one at a time: a portal that hangs must not hold up the rest of the page. */
+let askingPortal = false;
+async function refreshScenarios() {
+  if (askingPortal) return;
+  askingPortal = true;
+  try {
+    drawScenarios((await request("demo/chaos")).settings);
+  } catch (error) {
+    if (error.status === 404) drawScenarios(null); // only this demo has it
+  }
+  askingPortal = false;
+}
+
 async function refresh() {
   clearTimeout(timer);
+  refreshScenarios();
   const mine = ++latest;
   const query = new URLSearchParams({ page: state.page, pageSize });
   if ($("search").value.trim()) query.set("search", $("search").value.trim());
   if ($("status").value) query.set("status", $("status").value);
   if (state.runId) query.set("runId", state.runId);
   try {
-    const [portal, runs, jobs, details, demo] = await Promise.all([
+    const [portal, runs, jobs, details] = await Promise.all([
       request("portal"), request("runs"), request(`jobs?${query}`),
       $("details").open ? request(`jobs/${state.jobId}`) : null,
-      request("demo/chaos").catch(error => error.status === 404 ? null : undefined), // only this demo has it
     ]);
     if (mine !== latest) return;
     drawPortal(portal);
     drawRuns(runs);
     drawJobs(jobs);
     if (details && details.id === state.jobId) drawDetails(details);
-    if (demo !== undefined) drawScenarios(demo?.settings);
     showMessage(actionError);
   } catch (error) {
     if (mine !== latest) return;
@@ -250,7 +262,7 @@ $("resume").onclick = event => act(event.currentTarget, () => post("portal/resum
 $("retry").onclick = event => act(event.currentTarget, () => post(`jobs/${state.jobId}/retry`));
 $("close").onclick = () => $("details").close();
 $("all-runs").onclick = () => { state.runId = null; state.page = 1; refresh(); };
-$("previous").onclick = () => { state.page--; refresh(); };
+$("previous").onclick = () => { state.page = Math.max(1, state.page - 1); refresh(); }; // two clicks can come before an answer
 $("next").onclick = () => { state.page++; refresh(); };
 $("status").onchange = () => { state.page = 1; refresh(); };
 let typing;
