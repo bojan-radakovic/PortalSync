@@ -256,3 +256,7 @@ browser and stop workers in the middle of a job.
 | Session in a local file | One per worker | Check first whether the portal allows several sessions of one user |
 
 The Api would also need a login, and the migrations would run as a step of the deployment.
+
+## License
+
+[MIT](LICENSE)
